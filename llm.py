@@ -10,7 +10,7 @@ from pathlib import Path
 
 log = logging.getLogger("llm")
 BRIDGE = Path(os.getenv("CLAUDE_BRIDGE", "/bridge"))
-MODEL = os.getenv("LLM_MODEL", "haiku")
+MODEL = os.getenv("LLM_MODEL", "sonnet")
 WAIT = 90
 CACHE_FILE = Path(os.getenv("LLM_CACHE_FILE", "/app/data/llm_cache.json"))
 SYSTEM = (
@@ -47,7 +47,13 @@ def load_cache() -> None:
 
 
 def save_cache() -> None:
+    try:
+        stored = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stored = {}
     with _lock:
+        for key, value in stored.items():
+            _cache.setdefault(str(key), str(value))
         data = dict(list(_cache.items())[-20000:])
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
     temp = CACHE_FILE.with_suffix(".tmp")
