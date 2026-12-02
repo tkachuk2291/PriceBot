@@ -32,6 +32,22 @@ WARMUP = ["молоко", "хліб", "сир", "масло", "яйця", "ка�
           "банани", "йогурт", "кефір", "сметана", "майонез", "кетчуп", "мило", "шампунь", "порошок", "підгузки", "корм"]
 
 
+FRESH = {"🍖 М'ясо", "🐟 Риба і морепродукти", "🥦 Овочі", "🍎 Фрукти і ягоди"}
+
+
+def kind_rank(item: dict, query_cat: str) -> int:
+    category = item.get("category") or ""
+    if not query_cat:
+        return 0
+    if category == query_cat:
+        return 0 if (item.get("weighted") and query_cat in FRESH) else 1
+    if category == "🐾 Для тварин":
+        return 4
+    if category == "🥫 Соуси і консерви":
+        return 2
+    return 3
+
+
 async def run_search(query: str, ai: bool = False) -> dict:
     key = " ".join(smart.words(query))
     cached = CACHE.get(key)
@@ -67,6 +83,7 @@ async def run_search(query: str, ai: bool = False) -> dict:
         item["match"] = max(smart.match_level(understood, item["title"]),
                             25 if id(item) in wider and smart.match_level(wider[id(item)], item["title"]) >= 20 else 0)
         item["in_query_cat"] = int(bool(query_cat) and item.get("category") == query_cat)
+        item["rank"] = kind_rank(item, query_cat)
         kept.append(item)
     for chain in {item["chain"] for item in kept}:
         errors.pop(chain, None)

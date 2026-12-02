@@ -172,7 +172,9 @@ function filtered() {
     && (!state.size || i.size_label === state.size) && (!state.cat || i.category === state.cat) && (!state.sub || i.sub === state.sub) && (!state.part || i.part === state.part));
   const tier = i => (i.match || 0) >= 30 ? 1 : 0;
   const sorters = {
-    relevance: (a, b) => (b.in_query_cat || 0) - (a.in_query_cat || 0) || (b.match || 0) - (a.match || 0) || (b.in_stock === true) - (a.in_stock === true)
+    relevance: (a, b) => (a.rank ?? 3) - (b.rank ?? 3)
+      || ((a.rank ?? 3) <= 1 && a.unit_price != null && b.unit_price != null && a.unit === b.unit ? a.unit_price - b.unit_price : 0)
+      || (b.match || 0) - (a.match || 0) || (b.in_stock === true) - (a.in_stock === true)
       || (b.discount > 0) - (a.discount > 0) || a.title.length - b.title.length || a.price - b.price,
     price: (a, b) => tier(b) - tier(a) || a.price - b.price,
     price_desc: (a, b) => tier(b) - tier(a) || b.price - a.price,
@@ -229,7 +231,7 @@ function render() {
 }
 
 function card(i, first) {
-  const per = i.unit_price != null ? `${money(i.unit_price)} ₴/${i.unit}` : "";
+  const per = i.unit_price == null ? "" : i.unit === "кг" ? `${money(i.unit_price / 10)} ₴/100 г` : `${money(i.unit_price)} ₴/${i.unit}`;
   const stock = i.in_stock === true ? '<span class="stock yes">є</span>' : i.in_stock === false ? '<span class="stock no">немає</span>' : "";
   const img = i.image ? `<img src="${esc(i.image)}" loading="lazy" onerror="this.outerHTML='<div class=ph>🛒</div>'">` : '<div class="ph">🛒</div>';
   return `<div class="item${i.in_stock === false ? " out" : ""}${first ? " best" : ""}" onclick="openItem('${esc(i.url)}')">

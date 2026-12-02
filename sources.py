@@ -42,6 +42,9 @@ def offer(chain: str, title: str, price: float, old_price: float | None, in_stoc
           card_price: float | None = None, store_category: str = "") -> dict:
     title = re.sub(r"\s+", " ", html.unescape(title or "")).strip()
     old = old_price if old_price and old_price > price else None
+    if not per_kg and not size and re.search(r"(?<![a-zа-яіїєґ])ваг(ов|ою)", title.lower()) \
+            and not units.parse_size(title):
+        per_kg = True
     if per_kg:
         size = (1.0, "кг")
     size = size or units.parse_size(title)
