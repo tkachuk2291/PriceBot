@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+import categories
 import units
 
 log = logging.getLogger(__name__)
@@ -31,20 +32,22 @@ ZAKAZ_STORES = {
     "epicentr": ("Епіцентр", "482374007"),
 }
 AVRORA = "https://avrora.ua"
-CHAINS = {"silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus", "avrora": "Аврора", "velmart": "Велмарт",
+CHAINS = {"rozetka": "Rozetka", "silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus", "avrora": "Аврора", "velmart": "Велмарт",
           **{key: name for key, (name, _) in ZAKAZ_STORES.items()}}
 
 
 def offer(chain: str, title: str, price: float, old_price: float | None, in_stock: bool | None, url: str,
           image: str = "", size: tuple[float, str] | None = None, until: str = "", per_kg: bool = False,
-          card_price: float | None = None) -> dict:
+          card_price: float | None = None, store_category: str = "") -> dict:
     title = re.sub(r"\s+", " ", html.unescape(title or "")).strip()
     old = old_price if old_price and old_price > price else None
     if per_kg:
         size = (1.0, "кг")
     size = size or units.parse_size(title)
     per_unit = units.unit_price(price, size)
+    category, sub = categories.classify(title, store_category)
     return {
+        "category": category, "sub": sub,
         "chain": chain, "chain_name": CHAINS.get(chain, chain), "title": title, "price": round(price, 2),
         "old_price": round(old, 2) if old else None,
         "discount": round((1 - price / old) * 100) if old else 0,
@@ -86,7 +89,8 @@ def zakaz_item(chain: str, item: dict) -> dict:
             size = (float(item["weight"]) / 1000, "кг")
         size = units.parse_size(item.get("title", "")) or size
     return offer(chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
-                 (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted)
+                 (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted,
+                 store_category=str(item.get("category_id") or "").rsplit("-", 1)[0].replace("-", " "))
 
 
 async def zakaz(session: aiohttp.ClientSession, chain: str, store: str, query: str, limit: int) -> list[dict]:
@@ -184,6 +188,32 @@ def parse_atb(text: str) -> list[dict]:
     return result
 
 
+ROZETKA_SEARCH = "https://search.rozetka.com.ua/ua/search/api/v6/"
+ROZETKA_DETAILS = "https://common-api.rozetka.com.ua/v1/api/product/details"
+
+
+async def rozetka(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    params = {"front-type": "xl", "country": "UA", "lang": "ua", "text": query}
+    async with session.get(ROZETKA_SEARCH, params=params) as response:
+        data = await response.json(content_type=None)
+    ids = [str(g["id"]) for g in (data.get("data") or {}).get("goods", [])][:limit]
+    if not ids:
+        return []
+    async with session.get(ROZETKA_DETAILS, params={"country": "UA", "lang": "ua", "ids": ",".join(ids)}) as response:
+        details = (await response.json(content_type=None)).get("data", [])
+    result = []
+    for item in details:
+        if not item.get("price") or item.get("status") not in (None, "active"):
+            continue
+        category = item.get("category") or {}
+        result.append(offer(
+            "rozetka", item.get("title", ""), float(item["price"]), float(item.get("old_price") or 0) or None,
+            item.get("sell_status") == "available", item.get("href", ""), (item.get("images") or {}).get("main", ""),
+            store_category=category.get("title", "") if isinstance(category, dict) else "",
+        ))
+    return result
+
+
 AVRORA_TITLE = re.compile(r'<a href="(https://avrora\.ua/[^"]+)" class="product-title" title="([^"]*)"')
 
 
@@ -219,7 +249,7 @@ async def search(query: str, limit: int = 40) -> tuple[list[dict], dict[str, str
     async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
         jobs = {"silpo": silpo(session, query, limit), "fora": fora(session, query, limit),
                 "varus": varus(session, query, limit), "atb": atb(session, query, limit),
-                "avrora": avrora(session, query, limit)}
+                "avrora": avrora(session, query, limit), "rozetka": rozetka(session, query, limit)}
         jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
         results = await asyncio.gather(*jobs.values(), return_exceptions=True)
     offers, errors = [], {}

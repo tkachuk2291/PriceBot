@@ -312,7 +312,7 @@ def suggest(text: str, limit: int = 8) -> dict:
     complete, seen = [], set()
     for word in found:
         phrase = f"{head} {word}".strip()
-        if phrase not in seen and phrase != fixed:
+        if phrase not in seen and phrase != fixed and phrase != " ".join(typed):
             seen.add(phrase)
             complete.append(phrase)
         if len(complete) >= limit:

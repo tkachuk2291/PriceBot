@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+import categories
 import smart
 import sources
 
@@ -416,6 +417,7 @@ def find(query: str, chains: tuple[str, ...] | None = None, limit: int = 300) ->
         item["in_stock"] = None if row["in_stock"] is None else bool(row["in_stock"])
         item["weighted"] = bool(row["weighted"])
         item["chain_name"] = sources.CHAINS.get(row["chain"], row["chain"])
+        item["category"], item["sub"] = categories.classify(item["title"])
         if smart.relevant(query, item["title"]):
             result.append(item)
         if len(result) >= limit:
