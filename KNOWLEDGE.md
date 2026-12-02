@@ -16,10 +16,13 @@
 - Varus: `GET varus.ua/api/catalog/vue_storefront_catalog_2/product_v2/_search` з фільтром `{"attribute":"name","value":{"like":слово}}`; ціна/наявність у `sqpp_data_region_default` (регіон за замовчуванням), фото в цьому API немає. Пошуковий сервіс сайту (multisearch з ключем із коду сайту) НЕ використовуємо.
 
 ## Запуск
-- `docker compose -p pricebot --env-file stack.env up -d --build`; порт `127.0.0.1:8093`.
+- Порт `127.0.0.1:8093`.
 - `stack.env` (не в git): `BOT_TOKEN=…`, за потреби `WEBAPP_URL=…`.
 - Публікація: `sudo tailscale funnel --bg --https=8443 --set-path /price http://127.0.0.1:8093` (публічно; робить власник).
 - Захист: `/api/` відповідає лише на запити з Telegram — заголовок `X-Init-Data` перевіряється HMAC з `BOT_TOKEN` (TTL 24 год); `ALLOWED_IDS` — необов'язковий список Telegram id; `OPEN_ACCESS=1` вимикає перевірку (лише для тестів).
 
 ## Обмеження
 - Наявність і ціни — для одного магазину/регіону за замовчуванням кожної мережі (переважно Київ, Varus — регіон за замовчуванням сайту).
+- Доступ (2026-12-02): власник у `ALLOWED_IDS` (stack.env) пускається завжди; решта — зі списку AdminBot `/access/PriceBot.json` (том `~/.local/share/adminbot/access:/access:ro`, `access.py` перечитує за mtime). Незнайомий /start → лог `event: access_request` (не частіше 10 хв на людину) → AdminBot шле в канал картку з кнопками Пустить/Отказать.
+- Логи — JSON (`JsonFormatter` у server.py), щоб їх розбирав сторож AdminBot.
+- Стек живе в `/home/server/stacks/pricebot` (копія файлів репо + stack.env); деплой — AdminBot (`python -m adminbot.deploy PriceBot`) або вручну: синк файлів і `docker compose -p pricebot up -d --build` у папці стека.

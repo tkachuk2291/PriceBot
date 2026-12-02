@@ -106,7 +106,7 @@ async function ask(q) {
   $("meta").textContent = ""; $("err").textContent = "";
   try {
     const r = await fetch("api/search?q=" + encodeURIComponent(q), { headers: { "X-Init-Data": tg?.initData || "" } });
-    if (r.status === 403) throw new Error("відкрий пошук через Telegram-бота");
+    if (r.status === 403) throw new Error("немає доступу — напиши боту /start, щоб надіслати запит адміну");
     if (!r.ok) throw new Error("сервер відповів " + r.status);
     state.data = await r.json();
     render();

@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 
+import access
 import sources
 
 log = logging.getLogger("pricebot")
@@ -75,10 +76,6 @@ async def run_search(query: str) -> dict:
     return data
 
 
-def allowed_ids() -> set[int]:
-    return {int(x) for x in os.getenv("ALLOWED_IDS", "").replace(" ", "").split(",") if x.isdigit()}
-
-
 def telegram_user(init_data: str) -> int | None:
     token = os.getenv("BOT_TOKEN", "")
     if not token or not init_data:
@@ -95,8 +92,7 @@ def telegram_user(init_data: str) -> int | None:
         user = json.loads(fields.get("user", "{}")).get("id")
     except json.JSONDecodeError:
         return None
-    ids = allowed_ids()
-    return user if user and (not ids or user in ids) else None
+    return user if access.allowed(user) else None
 
 
 @web.middleware
@@ -139,14 +135,38 @@ async def run_bot(url: str) -> None:
     @dispatcher.message(CommandStart())
     @dispatcher.message(F.text)
     async def start(message: Message) -> None:
-        await message.answer("Пошук товарів і акцій по всіх мережах — у міні-застосунку 👇", reply_markup=button)
+        user = message.from_user
+        if access.allowed(user.id):
+            await message.answer("Пошук товарів і акцій по всіх мережах — у міні-застосунку 👇", reply_markup=button)
+            return
+        if access.should_ask(user.id):
+            log.info("Access requested", extra={"event": "access_request", "user_id": user.id,
+                                                "name": user.full_name, "username": user.username or ""})
+        await message.answer("🔒 Доступ поки не надано. Я надіслав запит адміну — щойно він підтвердить, натисни /start ще раз.")
 
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Ціни", web_app=WebAppInfo(url=url)))
     await dispatcher.start_polling(bot)
 
 
+RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        data = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)), "level": record.levelname,
+                "bot": "pricebot", "logger": record.name, "msg": record.getMessage()}
+        data.update({k: v for k, v in vars(record).items() if k not in RESERVED})
+        if record.exc_info:
+            data["exc_type"] = record.exc_info[0].__name__
+            data["exc_msg"] = str(record.exc_info[1])
+            data["traceback"] = self.formatException(record.exc_info)
+        return json.dumps(data, ensure_ascii=False, default=str)
+
+
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     runner = web.AppRunner(build_app())
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
