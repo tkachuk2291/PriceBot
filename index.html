@@ -32,6 +32,8 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
 .chips::-webkit-scrollbar { display: none; }
 .chip { flex: none; border: 0; border-radius: 999px; padding: 6px 12px; background: var(--card); color: var(--text); font-size: 13px; box-shadow: 0 0 0 1px var(--line); white-space: nowrap; }
 .chip.on { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+.chip.fix { background: #fff4e5; color: #b45309; box-shadow: 0 0 0 1px #f5c27a; }
+#suggest:empty { display: none; }
 .chip small { opacity: .7; margin-left: 4px; }
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 0 0; }
 .meta { color: var(--muted); font-size: 13px; padding: 4px 16px 8px; }
@@ -73,6 +75,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
     <input id="q" type="search" placeholder="Назва товару: молоко 2,5, кава Jacobs…" autocomplete="off" enterkeyhint="search">
     <button>Знайти</button>
   </form>
+  <div class="chips" id="suggest"></div>
   <div class="chips" id="recent"></div>
   <div id="filters"></div>
 </div>
@@ -83,9 +86,10 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
 const tg = window.Telegram?.WebApp;
 if (tg) { tg.ready(); tg.expand(); document.documentElement.dataset.tg = "1"; }
 const COLORS = { silpo: "#ff6b00", atb: "#d6232b", fora: "#e4002b", varus: "#00843d", novus: "#7ab929", metro: "#003d7c",
-  auchan: "#e2001a", megamarket: "#b5121b", ultramarket: "#6a1b9a", cosmos: "#0072bc", ekomarket: "#2e7d32", zaraz: "#ff8f00" };
+  auchan: "#e2001a", megamarket: "#b5121b", ultramarket: "#6a1b9a", cosmos: "#0072bc", ekomarket: "#2e7d32", zaraz: "#ff8f00", epicentr: "#00a650", avrora: "#e30613", velmart: "#e2001a" };
 const SORTS = [["price", "Дешевші"], ["unit", "За кг / л / шт"], ["discount", "Більша знижка"]];
-const state = { data: null, sort: "price", stock: true, sale: false, chains: new Set(), size: "" };
+const DEFAULTS = () => ({ sort: "price", dir: 1, stock: true, sale: false, chains: new Set(), size: "" });
+const state = { data: null, ...DEFAULTS() };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const money = v => v == null ? "" : Number(v).toFixed(2).replace(/\.00$/, "");
@@ -100,7 +104,26 @@ function drawRecent() {
   $("recent").innerHTML = recent().map(q => `<button class="chip" onclick="ask('${esc(q).replace(/'/g, "\\'")}')">${esc(q)}</button>`).join("");
 }
 
-function go(e) { e.preventDefault(); ask($("q").value); }
+function go(e) { e.preventDefault(); $("suggest").innerHTML = ""; ask($("q").value); }
+
+let suggestTimer = null, suggestFor = "";
+const hints = [];
+function pick(n) { const text = hints[n]; $("suggest").innerHTML = ""; if (text) ask(text); }
+async function hint() {
+  const text = $("q").value.trim();
+  suggestFor = text;
+  if (text.length < 2) { $("suggest").innerHTML = ""; return; }
+  try {
+    const r = await fetch("api/suggest?q=" + encodeURIComponent(text), { headers: authHeaders() });
+    if (!r.ok || suggestFor !== text) return;
+    const d = await r.json();
+    hints.length = 0;
+    let html = "";
+    if (d.fixed) { hints.push(d.fixed); html += `<button class="chip fix" onclick="pick(0)">Можливо: <b>${esc(d.fixed)}</b></button>`; }
+    d.complete.forEach(c => { hints.push(c); html += `<button class="chip" onclick="pick(${hints.length - 1})">${esc(c)}</button>`; });
+    $("suggest").innerHTML = html;
+  } catch {}
+}
 
 async function ask(q) {
   q = q.trim();
@@ -109,7 +132,7 @@ async function ask(q) {
   $("q").blur();
   remember(q);
   drawRecent();
-  state.chains.clear(); state.size = "";
+  state.chains = new Set(); state.size = "";
   $("list").innerHTML = '<div class="spin"></div>';
   $("meta").textContent = ""; $("err").textContent = "";
   try {
@@ -128,7 +151,7 @@ function filtered() {
   let items = d.items.filter(i => (!state.stock || i.in_stock !== false) && (!state.sale || i.discount > 0)
     && (!state.chains.size || state.chains.has(i.chain)) && (!state.size || i.size_label === state.size));
   const key = { price: i => i.price, unit: i => i.unit_price ?? Infinity, discount: i => -i.discount }[state.sort];
-  return items.sort((a, b) => (b.match || 0) - (a.match || 0) || key(a) - key(b) || a.price - b.price);
+  return items.sort((a, b) => (b.match || 0) - (a.match || 0) || state.dir * (key(a) - key(b)) || a.price - b.price);
 }
 
 function chip(text, on, action, count) {
@@ -144,6 +167,8 @@ function render() {
   const sizes = Object.entries(bySize).sort((a, b) => b[1] - a[1]).slice(0, 12);
   $("filters").innerHTML =
     `<div class="chips">${SORTS.map(([k, t]) => chip(t, state.sort === k, `setSort('${k}')`)).join("")}
+      ${chip(state.dir === 1 ? "↑ За зростанням" : "↓ За спаданням", false, "flip()")}
+      ${changed() ? chip("✕ Скинути", false, "resetFilters()") : ""}
       ${chip("✓ В наявності", state.stock, "toggle('stock')")}${chip("% Лише акції", state.sale, "toggle('sale')")}</div>
     <div class="chips">${Object.entries(byChain).sort((a, b) => b[1] - a[1]).map(([c, n]) => chip(esc(d.chains[c] || c), state.chains.has(c), `pickChain('${c}')`, n)).join("")}</div>` +
     (sizes.length > 1 ? `<div class="chips">${chip("Будь-який об'єм", !state.size, "pickSize('')")}${sizes.map(([s, n]) => chip(esc(s), state.size === s, `pickSize('${esc(s)}')`, n)).join("")}</div>` : "");
@@ -179,6 +204,12 @@ function card(i, first) {
 }
 
 function setSort(k) { state.sort = k; render(); }
+function flip() { state.dir = -state.dir; render(); }
+function changed() {
+  const d = DEFAULTS();
+  return state.sort !== d.sort || state.dir !== d.dir || state.stock !== d.stock || state.sale !== d.sale || state.chains.size || state.size;
+}
+function resetFilters() { Object.assign(state, DEFAULTS()); render(); }
 function toggle(k) { state[k] = !state[k]; render(); }
 function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
 function pickSize(s) { state.size = s; render(); }
@@ -219,6 +250,7 @@ async function askAccess() {
 
 drawRecent();
 checkGate();
+$("q").addEventListener("input", () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(hint, 250); });
 </script>
 </body>
 </html>

@@ -28,8 +28,10 @@ ZAKAZ_STORES = {
     "cosmos": ("Cosmos", "48225531"),
     "ekomarket": ("Екомаркет", "482800030"),
     "zaraz": ("За Раз", "482778001"),
+    "epicentr": ("Епіцентр", "482374007"),
 }
-CHAINS = {"silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus",
+AVRORA = "https://avrora.ua"
+CHAINS = {"silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus", "avrora": "Аврора", "velmart": "Велмарт",
           **{key: name for key, (name, _) in ZAKAZ_STORES.items()}}
 
 
@@ -71,28 +73,27 @@ async def silpo(session: aiohttp.ClientSession, query: str, limit: int) -> list[
     return result
 
 
+def zakaz_item(chain: str, item: dict) -> dict:
+    price = (item.get("price") or 0) / 100
+    discount = item.get("discount") or {}
+    old = (discount.get("old_price") or 0) / 100 if discount.get("status") else None
+    weighted = item.get("unit") == "kg"
+    size = None
+    if not weighted:
+        if item.get("volume"):
+            size = (float(item["volume"]) / 1000, "л")
+        elif item.get("weight"):
+            size = (float(item["weight"]) / 1000, "кг")
+        size = units.parse_size(item.get("title", "")) or size
+    return offer(chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
+                 (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted)
+
+
 async def zakaz(session: aiohttp.ClientSession, chain: str, store: str, query: str, limit: int) -> list[dict]:
     url = f"https://stores-api.zakaz.ua/stores/{store}/products/search/"
     async with session.get(url, params={"q": query, "per_page": limit}) as response:
         data = await response.json(content_type=None)
-    result = []
-    for item in data.get("results", []):
-        price = (item.get("price") or 0) / 100
-        discount = item.get("discount") or {}
-        old = (discount.get("old_price") or 0) / 100 if discount.get("status") else None
-        weighted = item.get("unit") == "kg"
-        size = None
-        if not weighted:
-            if item.get("volume"):
-                size = (float(item["volume"]) / 1000, "л")
-            elif item.get("weight"):
-                size = (float(item["weight"]) / 1000, "кг")
-            size = units.parse_size(item.get("title", "")) or size
-        result.append(offer(
-            chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
-            (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted,
-        ))
-    return result
+    return [zakaz_item(chain, item) for item in data.get("results", [])]
 
 
 async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
@@ -101,19 +102,20 @@ async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[d
         "customFilter": query, "RangeFilters": {}, "MultiFilters": {}, "UniversalFilters": [], "CategoryFilter": [], "Promos": []}}
     async with session.post(FORA, data=json.dumps(body), headers={"Content-Type": "application/json"}) as response:
         data = await response.json(content_type=None)
-    result = []
-    for item in data.get("items", []):
-        pack = (item.get("unit") or "").strip()
-        weighted = bool(item.get("isWeightedProduct")) or pack.lower() in ("кг", "1кг", "1 кг")
-        image = item.get("mainImage") or ""
-        result.append(offer(
-            "fora", item.get("name", ""), float(item.get("price") or 0), item.get("oldPrice"),
-            (item.get("quantity") or 0) > 0, f"https://fora.ua/product/{item.get('slug', '')}",
-            image if image.startswith("http") else (f"https://content.fora.ua/sku/ecommerce/{image}" if image else ""),
-            units.parse_size(item.get("name", "")) or units.parse_size(pack), item.get("priceStopAfter") or "",
-            per_kg=weighted,
-        ))
-    return result
+    return [fora_item(item) for item in data.get("items", [])]
+
+
+def fora_item(item: dict) -> dict:
+    pack = (item.get("unit") or "").strip()
+    weighted = bool(item.get("isWeightedProduct")) or pack.lower() in ("кг", "1кг", "1 кг")
+    image = item.get("mainImage") or ""
+    return offer(
+        "fora", item.get("name", ""), float(item.get("price") or 0), item.get("oldPrice"),
+        (item.get("quantity") or 0) > 0, f"https://fora.ua/product/{item.get('slug', '')}",
+        image if image.startswith("http") else (f"https://content.fora.ua/sku/ecommerce/{image}" if image else ""),
+        units.parse_size(item.get("name", "")) or units.parse_size(pack), item.get("priceStopAfter") or "",
+        per_kg=weighted,
+    )
 
 
 async def varus(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
@@ -159,8 +161,12 @@ ATB_ITEM = re.compile(r'<article[^>]*catalog-item.*?</article>', re.S)
 async def atb(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
     async with session.get(f"{ATB}/sch", params={"query": query}) as response:
         text = await response.text()
+    return parse_atb(text)[:limit]
+
+
+def parse_atb(text: str) -> list[dict]:
     result = []
-    for block in ATB_ITEM.findall(text)[:limit]:
+    for block in ATB_ITEM.findall(text):
         title = re.search(r'catalog-item__title[^>]*>\s*<a href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
         price = re.search(r'<data value="([0-9.]+)" class="product-price__top"', block)
         if not title or not price:
@@ -178,10 +184,42 @@ async def atb(session: aiohttp.ClientSession, query: str, limit: int) -> list[di
     return result
 
 
+AVRORA_TITLE = re.compile(r'<a href="(https://avrora\.ua/[^"]+)" class="product-title" title="([^"]*)"')
+
+
+def parse_avrora(text: str) -> list[dict]:
+    result = []
+    for match in AVRORA_TITLE.finditer(text):
+        tail = text[match.end():match.end() + 6000]
+        before = text[max(0, match.start() - 4000):match.start()]
+        number = re.search(r'id="sec_discounted_price_(\d+)" class="ty-price-num">([0-9 .,]+)<', tail)
+        if not number:
+            continue
+        old = re.search(rf'id="sec_list_price_{number.group(1)}"[^>]*>([0-9 .,]+)<', tail)
+        image = re.findall(rf'id="det_img_{number.group(1)}"[^>]*data-src="([^"]+)"', before) or \
+            re.findall(r'data-src="(https://images\.avrora\.ua/[^"]+)"', before[-1500:])
+        price = float(number.group(2).replace(" ", "").replace(",", "."))
+        result.append(offer(
+            "avrora", html.unescape(match.group(2)), price,
+            float(old.group(1).replace(" ", "").replace(",", ".")) if old else None,
+            None, match.group(1), image[-1] if image else "",
+        ))
+    return result
+
+
+async def avrora(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    params = {"subcats": "Y", "pcode_from_q": "Y", "pshort": "Y", "pfull": "Y", "pname": "Y", "pkeywords": "Y",
+              "search_performed": "Y", "q": query, "dispatch": "products.search", "items_per_page": limit}
+    async with session.get(AVRORA + "/", params=params) as response:
+        text = await response.text()
+    return parse_avrora(text)[:limit]
+
+
 async def search(query: str, limit: int = 40) -> tuple[list[dict], dict[str, str]]:
     async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
         jobs = {"silpo": silpo(session, query, limit), "fora": fora(session, query, limit),
-                "varus": varus(session, query, limit), "atb": atb(session, query, limit)}
+                "varus": varus(session, query, limit), "atb": atb(session, query, limit),
+                "avrora": avrora(session, query, limit)}
         jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
         results = await asyncio.gather(*jobs.values(), return_exceptions=True)
     offers, errors = [], {}

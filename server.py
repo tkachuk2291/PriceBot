@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import access
+import catalog
 import smart
 import sources
 
@@ -41,6 +42,10 @@ async def run_search(query: str) -> dict:
         offers += found
         errors.update({k: v for k, v in failed.items() if k not in errors})
     smart.learn([item["title"] for item in offers])
+    try:
+        offers += await asyncio.to_thread(catalog.find, understood, ("velmart",))
+    except Exception as error:
+        errors["velmart"] = repr(error)[:120]
     seen, kept = set(), []
     for item in offers:
         if not item["price"] or not smart.relevant(understood, item["title"]):
@@ -162,11 +167,18 @@ async def search(request: web.Request) -> web.Response:
     return web.json_response(await run_search(query), dumps=lambda d: json.dumps(d, ensure_ascii=False))
 
 
+async def suggest(request: web.Request) -> web.Response:
+    text = request.query.get("q", "").strip()[:80]
+    data = await asyncio.to_thread(smart.suggest, text) if len(text) >= 2 else {"fixed": "", "complete": []}
+    return web.json_response(data, dumps=lambda d: json.dumps(d, ensure_ascii=False))
+
+
 def build_app() -> web.Application:
     app = web.Application(middlewares=[guard])
     for prefix in ("", PREFIX):
         app.router.add_get(prefix + "/", page)
         app.router.add_get(prefix + "/api/search", search)
+        app.router.add_get(prefix + "/api/suggest", suggest)
         app.router.add_get(prefix + "/api/access", access_state)
         app.router.add_post(prefix + "/api/access/request", access_request)
     return app
@@ -243,7 +255,7 @@ async def main() -> None:
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     smart.load_vocab()
-    background = asyncio.create_task(warmup())
+    background = [asyncio.create_task(warmup()), asyncio.create_task(catalog.loop())]
     url = os.getenv("WEBAPP_URL", "")
     log.info("Web app on port %s, public url %s", PORT, url or "-")
     if os.getenv("BOT_TOKEN") and url:

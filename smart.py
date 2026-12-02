@@ -44,7 +44,7 @@ CYR_LAT = {"а": "a", "б": "b", "в": "v", "г": "h", "ґ": "g", "д": "d", "е
            "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh",
            "щ": "shch", "ь": "", "ю": "yu", "я": "ya", "ы": "y", "э": "e", "ё": "yo", "ъ": "", "'": ""}
 RU_UA = str.maketrans({"ы": "и", "э": "е", "ё": "е", "ъ": "'"})
-LAT_LOOSE = str.maketrans({"h": "g", "y": "i", "w": "v", "x": "ks", "q": "k", "c": "k", "j": "y"})
+LAT_LOOSE = str.maketrans({"h": "g", "y": "i", "w": "v", "x": "ks", "q": "k", "c": "k", "j": "i", "o": "a", "e": "i"})
 
 STOP = {"і", "й", "та", "з", "із", "зі", "для", "в", "у", "на", "и", "с", "со", "по", "the", "and"}
 _lock = threading.Lock()
@@ -56,8 +56,25 @@ def fold(text: str) -> str:
     return (text or "").lower().replace("ʼ", "'").replace("’", "'").replace("ё", "е")
 
 
+HOMOGLYPHS = str.maketrans({"a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "x": "х", "y": "у", "i": "і",
+                            "k": "к", "m": "м", "t": "т", "h": "н", "b": "в"})
+CYR = re.compile(r"[а-яіїєґ]")
+
+
+def unmix(word: str) -> str:
+    latin_letters = sum(ch.isascii() and ch.isalpha() for ch in word)
+    if latin_letters and len(CYR.findall(word)) >= latin_letters:
+        return word.translate(HOMOGLYPHS)
+    return word
+
+
+def pure(word: str) -> bool:
+    has_latin = any(ch.isascii() and ch.isalpha() for ch in word)
+    return not (has_latin and CYR.search(word))
+
+
 def words(text: str) -> list[str]:
-    return WORD_RE.findall(fold(text))
+    return [unmix(w) for w in WORD_RE.findall(fold(text).replace("-", " "))]
 
 
 def query_words(text: str) -> list[str]:
@@ -103,8 +120,13 @@ def stem(word: str) -> str:
 def load_vocab() -> None:
     try:
         data = json.loads(VOCAB_FILE.read_text(encoding="utf-8"))
+        clean: Counter = Counter()
+        for key, value in data.items():
+            word = unmix(key)
+            if pure(word):
+                clean[word] += int(value)
         with _lock:
-            _vocab.update({k: int(v) for k, v in data.items()})
+            _vocab.update(clean)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
 
@@ -123,7 +145,7 @@ def learn(titles: list[str]) -> None:
     with _lock:
         for title in titles:
             for word in words(title):
-                if len(word) >= 3 and not word[0].isdigit():
+                if len(word) >= 3 and not word[0].isdigit() and pure(word):
                     _vocab[word] += 1
                     _dirty["n"] += 1
     if _dirty["n"] > 500:
@@ -142,7 +164,17 @@ def correct(word: str) -> str:
         return SLANG[plain]
     if len(word) < 4 or word[0].isdigit():
         return word
+    limit = allowance(word)
+    slang = [(distance(plain, key, limit), key) for key in SLANG
+             if len(plain) >= 5 and abs(len(key) - len(plain)) <= limit]
+    slang = [item for item in slang if item[0] <= limit]
     with _lock:
+        if any(c.startswith(word) for c, n in _vocab.items() if n >= 2 and len(c) > len(word)):
+            return word
+        if slang and _vocab.get(word, 0) < 2:
+            gap, key = min(slang)
+            if gap == 1 or not any(distance(word, c, gap - 1) < gap for c, n in _vocab.items() if n >= 2 and abs(len(c) - len(word)) < gap):
+                return SLANG[key]
         if _vocab.get(word, 0) >= 2:
             return word
         limit = allowance(word)
@@ -151,18 +183,51 @@ def correct(word: str) -> str:
         for candidate, count in _vocab.items():
             if count < 2 or abs(len(candidate) - len(word)) > limit + 2:
                 continue
-            gap = distance(word, candidate, limit)
-            if gap > limit:
-                gap = distance(key, loose(candidate), limit) if candidate[0].isascii() != word[0].isascii() else limit + 1
+            gap, penalty = distance(word, candidate, limit), 0.0
+            if gap > limit and (len(word) >= 5 or candidate[0].isascii() == word[0].isascii()):
+                gap = distance(key, loose(candidate), limit)
+                penalty = 0.5 if candidate[0].isascii() == word[0].isascii() else 1.1
             if gap <= limit:
-                score = (gap, -count)
+                score = (gap + penalty, -count)
                 if best_score is None or score < best_score:
                     best, best_score = candidate, score
     return best
 
 
+BRANDS = {
+    "кока кола": "coca cola", "кока-кола": "coca cola", "кокакола": "coca cola", "пепси": "pepsi", "пепсі": "pepsi",
+    "фанта": "fanta", "спрайт": "sprite", "швепс": "schweppes", "моршинська": "моршинська", "боржоми": "borjomi",
+    "лейс": "lay's", "лэйс": "lay's", "лейз": "lay's", "лэйз": "lay's", "принглс": "pringles", "читос": "cheetos",
+    "нескафе": "nescafe", "голд": "gold", "нескафэ": "nescafe", "якобс": "jacobs", "якобз": "jacobs", "лаваца": "lavazza",
+    "лавацца": "lavazza", "чибо": "tchibo", "жокей": "жокей", "ахмад": "ahmad", "липтон": "lipton", "грінфілд": "greenfield",
+    "гринфилд": "greenfield", "мілка": "milka", "милка": "milka", "сникерс": "snickers", "снікерс": "snickers",
+    "марс": "mars", "твикс": "twix", "твікс": "twix", "баунти": "bounty", "кіндер": "kinder", "киндер": "kinder",
+    "нутелла": "nutella", "рошен": "roshen", "орео": "oreo", "мівіна": "мівіна", "мивина": "мівіна",
+    "хайнц": "heinz", "торчин": "торчин", "кальве": "calve", "данон": "danone", "активиа": "activia",
+    "актівіа": "activia", "чудо": "чудо", "растішка": "растішка", "президент": "president", "хохланд": "hochland",
+    "ферреро": "ferrero", "рафаэлло": "raffaello", "рафаелло": "raffaello", "ред булл": "red bull", "редбул": "red bull",
+    "монстр": "monster", "бёрн": "burn", "берн": "burn", "оболонь": "оболонь", "стелла": "stella artois",
+    "хайнекен": "heineken", "карлсберг": "carlsberg", "туборг": "tuborg", "будвайзер": "budweiser",
+    "хортица": "хортиця", "немиров": "nemiroff", "немірофф": "nemiroff", "абсолют": "absolut", "джек дэниелс": "jack daniel's",
+    "джемесон": "jameson", "джеймсон": "jameson", "мартини": "martini", "мартіні": "martini", "бейлис": "baileys",
+    "пампепрс": "pampers", "памперс": "pampers", "хаггис": "huggies", "хагіс": "huggies", "ариэль": "ariel",
+    "аріель": "ariel", "персил": "persil", "тайд": "tide", "фейри": "fairy", "фейрі": "fairy", "колгейт": "colgate",
+    "бленд а мед": "blend-a-med", "хед энд шолдерс": "head & shoulders", "пантин": "pantene", "дав": "dove",
+    "нивея": "nivea", "нівея": "nivea", "олд спайс": "old spice", "жиллетт": "gillette", "жилет": "gillette",
+    "вискас": "whiskas", "віскас": "whiskas", "фрискис": "friskies", "фріскіс": "friskies", "педигри": "pedigree",
+    "роял канин": "royal canin", "пурина": "purina", "шеба": "sheba", "кіт кет": "kitekat", "китекат": "kitekat",
+}
+
+
+def apply_brands(text: str) -> str:
+    text = " " + " ".join(words(text)) + " "
+    for spoken, brand in sorted(BRANDS.items(), key=lambda kv: -len(kv[0])):
+        text = text.replace(f" {spoken} ", f" {brand} ")
+    return text.strip()
+
+
 def understand(query: str) -> tuple[str, list[str]]:
-    original = query_words(query)
+    original = query_words(apply_brands(query))
     fixed = [correct(w) for w in original]
     text = " ".join(fixed)
     variants = [text]
@@ -212,3 +277,31 @@ def match_level(query: str, title: str) -> int:
 def relevant(query: str, title: str) -> bool:
     title_words = words(title)
     return all(word_matches(w, title_words) for w in query_words(query))
+
+
+def suggest(text: str, limit: int = 8) -> dict:
+    typed = words(text)
+    if not typed:
+        return {"fixed": "", "complete": []}
+    understood, _ = understand(text)
+    fixed = understood if understood != " ".join(w for w in typed if w not in STOP) else ""
+    last = typed[-1]
+    head = understand(" ".join(typed[:-1]))[0] if len(typed) > 1 else ""
+    found: list[str] = []
+    if len(last) >= 2 and not last[0].isdigit():
+        found += [value for key, value in SLANG.items() if key.startswith(last) and len(last) >= 3]
+        found += [value for key, value in BRANDS.items() if key.startswith(last) and len(last) >= 3]
+        prefixes = {last, latin(last)} if not last.isascii() and len(last) >= 3 else {last}
+        with _lock:
+            options = sorted(((n, w) for w, n in _vocab.items()
+                              if n >= 2 and w != last and any(w.startswith(p) for p in prefixes)), reverse=True)
+        found += [w for _, w in options]
+    complete, seen = [], set()
+    for word in found:
+        phrase = f"{head} {word}".strip()
+        if phrase not in seen and phrase != fixed:
+            seen.add(phrase)
+            complete.append(phrase)
+        if len(complete) >= limit:
+            break
+    return {"fixed": fixed, "complete": complete}
