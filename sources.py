@@ -33,7 +33,7 @@ ZAKAZ_STORES = {
     "epicentr": ("Епіцентр", "482374007"),
 }
 AVRORA = "https://avrora.ua"
-CHAINS = {"rozetka": "Rozetka", "silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus", "avrora": "Аврора", "velmart": "Велмарт",
+CHAINS = {"rozetka": "Rozetka", "maudau": "MAUDAU", "epicentrk": "Епіцентр (маркет)", "silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus", "avrora": "Аврора", "velmart": "Велмарт",
           **{key: name for key, (name, _) in ZAKAZ_STORES.items()}}
 
 
@@ -212,6 +212,83 @@ def parse_atb(text: str) -> list[dict]:
     return result
 
 
+MAUDAU = "https://maudau.com.ua"
+NEXT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)')
+MAUDAU_PRODUCT = re.compile(r'"product":\{"slug":"([^"]+)","id":(\d+),"title":"((?:[^"\\]|\\.)*)"')
+MAUDAU_OFFER = re.compile(r'"offer":\{"price":(\d+),"old_price":(\d+|null),"stock":([0-9.]+|null),"available":(true|false)')
+
+
+def next_payload(html_text: str) -> str:
+    parts = []
+    for chunk in NEXT_CHUNK.findall(html_text):
+        try:
+            parts.append(json.loads(f'"{chunk}"'))
+        except ValueError:
+            continue
+    return "".join(parts)
+
+
+def parse_maudau(html_text: str) -> list[dict]:
+    text = next_payload(html_text)
+    result, seen = [], set()
+    for match in MAUDAU_PRODUCT.finditer(text):
+        slug, pid = match.group(1), match.group(2)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        tail = text[match.end():match.end() + 3000]
+        offer_match = MAUDAU_OFFER.search(tail)
+        if not offer_match:
+            continue
+        image = re.search(r'"md":"([^"]+)"', tail)
+        status = re.search(r'"availability_status":"([a-z_]+)"', tail)
+        old = int(offer_match.group(2)) / 100 if offer_match.group(2) != "null" else None
+        result.append(offer(
+            "maudau", json.loads(f'"{match.group(3)}"'), int(offer_match.group(1)) / 100, old,
+            (status.group(1) == "available") if status else offer_match.group(4) == "true",
+            f"{MAUDAU}/product/{slug}", image.group(1) if image else ""))
+    return result
+
+
+async def maudau(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    async with session.get(f"{MAUDAU}/search", params={"text": query}) as response:
+        text = await response.text()
+    return parse_maudau(text)[:limit]
+
+
+EPICENTRK = "https://epicentrk.ua"
+LD_JSON = re.compile(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', re.S)
+
+
+def parse_epicentrk(html_text: str) -> list[dict]:
+    result = []
+    for block in LD_JSON.findall(html_text):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or data.get("@type") != "ItemList":
+            continue
+        for element in data.get("itemListElement", []):
+            item = element.get("item") or {}
+            offers = item.get("offers") or {}
+            price = offers.get("price")
+            if not item.get("name") or not price:
+                continue
+            images = item.get("image") or []
+            result.append(offer(
+                "epicentrk", html.unescape(item["name"]), float(price), None,
+                None if offers.get("availability") is None else "InStock" in str(offers.get("availability")),
+                item.get("url", ""), images[0] if isinstance(images, list) and images else str(images or "")))
+    return result
+
+
+async def epicentrk(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    async with session.get(f"{EPICENTRK}/ua/search/", params={"q": query}) as response:
+        text = await response.text()
+    return parse_epicentrk(text)[:limit]
+
+
 ROZETKA_SEARCH = "https://search.rozetka.com.ua/ua/search/api/v6/"
 ROZETKA_DETAILS = "https://common-api.rozetka.com.ua/v1/api/product/details"
 
@@ -273,7 +350,8 @@ async def search(query: str, limit: int = 40, with_zakaz: bool = True) -> tuple[
     async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
         jobs = {"silpo": silpo(session, query, limit), "fora": fora(session, query, limit),
                 "varus": varus(session, query, limit), "atb": atb(session, query, limit),
-                "avrora": avrora(session, query, limit), "rozetka": rozetka(session, query, limit)}
+                "avrora": avrora(session, query, limit), "rozetka": rozetka(session, query, limit),
+                "maudau": maudau(session, query, limit), "epicentrk": epicentrk(session, query, limit)}
         if with_zakaz:
             jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
         results = await asyncio.gather(*jobs.values(), return_exceptions=True)
