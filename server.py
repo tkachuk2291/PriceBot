@@ -76,7 +76,7 @@ async def run_search(query: str) -> dict:
     return data
 
 
-def telegram_user(init_data: str) -> int | None:
+def telegram_identity(init_data: str) -> dict | None:
     token = os.getenv("BOT_TOKEN", "")
     if not token or not init_data:
         return None
@@ -89,18 +89,63 @@ def telegram_user(init_data: str) -> int | None:
     if time.time() - int(fields.get("auth_date", 0) or 0) > INIT_TTL:
         return None
     try:
-        user = json.loads(fields.get("user", "{}")).get("id")
+        user = json.loads(fields.get("user", "{}"))
     except json.JSONDecodeError:
         return None
-    return user if access.allowed(user) else None
+    return user if isinstance(user, dict) and isinstance(user.get("id"), int) else None
+
+
+def telegram_user(init_data: str) -> int | None:
+    user = telegram_identity(init_data)
+    return user["id"] if user and access.allowed(user["id"]) else None
+
+
+def access_status(user_id: int) -> str:
+    if access.allowed(user_id):
+        return "allowed"
+    waiting = access.pending().get(user_id)
+    if waiting:
+        return "denied" if access.denied(user_id) and access.changed_after(waiting.get("at", 0)) else "pending"
+    return "denied" if access.denied(user_id) else "none"
 
 
 @web.middleware
 async def guard(request: web.Request, handler):
-    if "/api/" in request.path and os.getenv("OPEN_ACCESS") != "1":
-        if telegram_user(request.headers.get("X-Init-Data", "")) is None:
-            return web.json_response({"error": "forbidden"}, status=403)
+    if "/api/" not in request.path or os.getenv("OPEN_ACCESS") == "1":
+        return await handler(request)
+    user = telegram_identity(request.headers.get("X-Init-Data", ""))
+    if user is None:
+        return web.json_response({"error": "forbidden"}, status=403)
+    request["tg_user"] = user
+    if "/api/access" not in request.path and not access.allowed(user["id"]):
+        return web.json_response({"error": "forbidden", "status": access_status(user["id"])}, status=403)
     return await handler(request)
+
+
+def request_access(user: dict, chat_id: int) -> bool:
+    fresh = access.wait_for(user["id"], chat_id)
+    if fresh or access.should_ask(user["id"]):
+        access.should_ask(user["id"])
+        name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
+        log.info("Access requested", extra={"event": "access_request", "user_id": user["id"],
+                                            "user_name": name, "username": user.get("username") or ""})
+    return fresh
+
+
+async def access_state(request: web.Request) -> web.Response:
+    user = request.get("tg_user")
+    if not user:
+        return web.json_response({"status": "allowed"})
+    return web.json_response({"status": access_status(user["id"])})
+
+
+async def access_request(request: web.Request) -> web.Response:
+    user = request.get("tg_user")
+    if not user:
+        return web.json_response({"status": "allowed"})
+    if not access.allowed(user["id"]):
+        request_access(user, user["id"])
+    return web.json_response({"status": access_status(user["id"])})
 
 
 async def page(request: web.Request) -> web.Response:
@@ -120,6 +165,8 @@ def build_app() -> web.Application:
     for prefix in ("", PREFIX):
         app.router.add_get(prefix + "/", page)
         app.router.add_get(prefix + "/api/search", search)
+        app.router.add_get(prefix + "/api/access", access_state)
+        app.router.add_post(prefix + "/api/access/request", access_request)
     return app
 
 
@@ -139,11 +186,8 @@ async def run_bot(url: str) -> None:
         if access.allowed(user.id):
             await message.answer("Пошук товарів і акцій по всіх мережах — у міні-застосунку 👇", reply_markup=button)
             return
-        fresh = access.wait_for(user.id, message.chat.id)
-        if fresh or access.should_ask(user.id):
-            access.should_ask(user.id)
-            log.info("Access requested", extra={"event": "access_request", "user_id": user.id,
-                                                "user_name": user.full_name, "username": user.username or ""})
+        fresh = request_access({"id": user.id, "first_name": user.first_name, "last_name": user.last_name,
+                                "username": user.username}, message.chat.id)
         if fresh:
             await message.answer("⏳ Запит на доступ надіслано адміну. Чекаємо на підтвердження — я напишу, щойно буде рішення.")
         else:

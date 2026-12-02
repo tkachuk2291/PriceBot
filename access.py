@@ -71,13 +71,18 @@ def wait_for(user_id: int, chat_id: int) -> bool:
     return fresh
 
 
+def changed_after(moment: float) -> bool:
+    _load()
+    return _cache["mtime"] > moment
+
+
 def decided() -> list[tuple[int, int, bool]]:
     waiting = pending()
     result = []
     for user_id, info in waiting.items():
         if allowed(user_id):
             result.append((user_id, info["chat"], True))
-        elif denied(user_id) and _cache["mtime"] > info.get("at", 0):
+        elif denied(user_id) and changed_after(info.get("at", 0)):
             result.append((user_id, info["chat"], False))
     return result
 

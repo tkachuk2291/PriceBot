@@ -57,9 +57,17 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
 .spin { width: 28px; height: 28px; margin: 40px auto; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: r .8s linear infinite; }
 @keyframes r { to { transform: rotate(360deg); } }
 .err { color: var(--bad); font-size: 12px; padding: 0 16px 6px; }
+.gate { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: grid; place-items: center; padding: 24px; text-align: center; }
+.gate[hidden] { display: none; }
+.gate .box { max-width: 320px; }
+.gate .icon { font-size: 52px; }
+.gate h2 { margin: 12px 0 8px; font-size: 20px; }
+.gate p { color: var(--muted); margin: 0 0 20px; }
+.gate button { border: 0; border-radius: 12px; padding: 12px 20px; background: var(--accent); color: var(--accent-text); font-size: 15px; font-weight: 600; }
 </style>
 </head>
 <body>
+<div class="gate" id="gate" hidden><div class="box" id="gatebox"></div></div>
 <div class="top">
   <form class="search" onsubmit="go(event)">
     <input id="q" type="search" placeholder="Назва товару: молоко 2,5, кава Jacobs…" autocomplete="off" enterkeyhint="search">
@@ -105,8 +113,8 @@ async function ask(q) {
   $("list").innerHTML = '<div class="spin"></div>';
   $("meta").textContent = ""; $("err").textContent = "";
   try {
-    const r = await fetch("api/search?q=" + encodeURIComponent(q), { headers: { "X-Init-Data": tg?.initData || "" } });
-    if (r.status === 403) throw new Error("немає доступу — напиши боту /start, щоб надіслати запит адміну");
+    const r = await fetch("api/search?q=" + encodeURIComponent(q), { headers: authHeaders() });
+    if (r.status === 403) { checkGate(); throw new Error("немає доступу"); }
     if (!r.ok) throw new Error("сервер відповів " + r.status);
     state.data = await r.json();
     render();
@@ -168,7 +176,41 @@ function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.cha
 function pickSize(s) { state.size = s; render(); }
 function openItem(url) { if (!url) return; tg?.openLink ? tg.openLink(url) : window.open(url, "_blank"); }
 
+const GATE = {
+  none: ["🔒", "Потрібен доступ", "Пошук цін доступний лише за дозволом адміна. Надішли запит — я повідомлю, щойно він вирішить.", "Надіслати запит"],
+  pending: ["⏳", "Чекаємо підтвердження", "Запит надіслано адміну. Щойно він підтвердить, пошук відкриється сам.", ""],
+  denied: ["❌", "У доступі відмовлено", "Адмін відхилив запит. Можна надіслати ще раз.", "Надіслати ще раз"],
+};
+let gateTimer = null;
+const authHeaders = () => ({ "X-Init-Data": tg?.initData || "" });
+
+function showGate(status) {
+  clearTimeout(gateTimer);
+  if (status === "allowed") { $("gate").hidden = true; return; }
+  const [icon, title, text, action] = GATE[status] || GATE.none;
+  $("gatebox").innerHTML = `<div class="icon">${icon}</div><h2>${title}</h2><p>${text}</p>` +
+    (action ? `<button onclick="askAccess()">${action}</button>` : '<div class="spin"></div>');
+  $("gate").hidden = false;
+  if (status === "pending") gateTimer = setTimeout(checkGate, 5000);
+}
+
+async function checkGate() {
+  if (!tg?.initData) return;
+  try {
+    const r = await fetch("api/access", { headers: authHeaders() });
+    showGate(r.ok ? (await r.json()).status : "none");
+  } catch { gateTimer = setTimeout(checkGate, 5000); }
+}
+
+async function askAccess() {
+  try {
+    const r = await fetch("api/access/request", { method: "POST", headers: authHeaders() });
+    showGate(r.ok ? (await r.json()).status : "none");
+  } catch { showGate("none"); }
+}
+
 drawRecent();
+checkGate();
 </script>
 </body>
 </html>
