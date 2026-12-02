@@ -337,11 +337,16 @@ def promo_days() -> dict[str, dict]:
     return result
 
 
-def last_runs() -> dict[str, float]:
+def last_runs(with_errors: bool = False) -> dict:
     db = connect()
-    runs = {row["chain"]: row["at"] for row in db.execute("SELECT chain, at FROM runs")}
+    rows = db.execute("SELECT chain, at, error FROM runs").fetchall()
     db.close()
-    return runs
+    if with_errors:
+        return {row["chain"]: (row["at"], row["error"] or "") for row in rows}
+    return {row["chain"]: row["at"] for row in rows}
+
+
+RETRY_AFTER = 1800
 
 
 def slots(chain: str, day: date, starts: dict) -> list[datetime]:
@@ -353,11 +358,11 @@ def slots(chain: str, day: date, starts: dict) -> list[datetime]:
 
 
 def due_chains(now: datetime) -> tuple[str, ...]:
-    starts, runs = promo_days(), last_runs()
+    starts, runs = promo_days(), last_runs(with_errors=True)
     due = []
     for chain in CRAWLED:
-        last = runs.get(chain, 0.0)
-        if not last:
+        last, error = runs.get(chain, (0.0, ""))
+        if not last or (error and now.timestamp() - last > RETRY_AFTER):
             due.append(chain)
             continue
         if any(slot <= now and slot.timestamp() > last for slot in slots(chain, now.date(), starts)):
