@@ -132,8 +132,13 @@ def fora_item(item: dict) -> dict:
     pack = (item.get("unit") or "").strip()
     weighted = bool(item.get("isWeightedProduct")) or pack.lower() in ("кг", "1кг", "1 кг")
     image = item.get("mainImage") or ""
+    price, old = float(item.get("price") or 0), item.get("oldPrice")
+    portion = units.parse_size(pack) if weighted else None
+    if portion and portion[1] == "кг" and 0 < portion[0] < 1:
+        price = round(price / portion[0], 2)
+        old = round(float(old) / portion[0], 2) if old else old
     return offer(
-        "fora", item.get("name", ""), float(item.get("price") or 0), item.get("oldPrice"),
+        "fora", item.get("name", ""), price, old,
         (item.get("quantity") or 0) > 0, f"https://fora.ua/product/{item.get('slug', '')}",
         image if image.startswith("http") else (f"https://content.fora.ua/sku/ecommerce/{image}" if image else ""),
         units.parse_size(item.get("name", "")) or units.parse_size(pack), item.get("priceStopAfter") or "",
