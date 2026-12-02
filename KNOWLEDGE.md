@@ -26,3 +26,6 @@
 - Доступ (2026-12-02): власник у `ALLOWED_IDS` (stack.env) пускається завжди; решта — зі списку AdminBot `/access/PriceBot.json` (том `~/.local/share/adminbot/access:/access:ro`, `access.py` перечитує за mtime). Незнайомий /start → лог `event: access_request` (не частіше 10 хв на людину) → AdminBot шле в канал картку з кнопками Пустить/Отказать.
 - Логи — JSON (`JsonFormatter` у server.py), щоб їх розбирав сторож AdminBot.
 - Стек живе в `/home/server/stacks/pricebot` (копія файлів репо + stack.env); деплой — AdminBot (`python -m adminbot.deploy PriceBot`) або вручну: синк файлів і `docker compose -p pricebot up -d --build` у папці стека.
+
+## Инциденты
+- 2026-12-02 (#49): /start від незнайомого користувача падав з `KeyError: "Attempt to overwrite 'name' in LogRecord"`, запит доступу не доходив до AdminBot. Причина: у `extra` логу `access_request` ключ `name` — зарезервований атрибут LogRecord. Фікс: передаємо `user_name`, `JsonFormatter` перейменовує його в `name` (контракт AdminBot збережено). Коміт 53a35ef.
