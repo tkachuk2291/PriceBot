@@ -132,7 +132,7 @@ RULES: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = [
 ]
 
 
-CANNED = re.compile(r"тушонк|тушкован|консерв|(?<![a-zа-яіїєґ])[жз]/б(?![a-zа-яіїєґ])")
+CANNED = re.compile(r"тушонк|тушкован|консерв|powerbank|(?<![a-zа-яіїєґ])[жз]/б(?![a-zа-яіїєґ])")
 
 
 def find(stem: str, text: str, words: list[str]) -> int:

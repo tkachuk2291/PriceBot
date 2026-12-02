@@ -41,7 +41,7 @@ async def run_search(query: str, ai: bool = False) -> dict:
     understood, variants = smart.understand(query)
     offers, errors, wider = [], {}, {}
     extra = categories.expansions(understood)
-    results = await asyncio.gather(*(sources.search(v) for v in variants), *(sources.search(e, 20) for e in extra))
+    results = await asyncio.gather(*(sources.search(v) for v in variants), *(sources.search(e, 20, with_zakaz=False) for e in extra))
     for found, failed in results[:len(variants)]:
         offers += found
         errors.update({k: v for k, v in failed.items() if k not in errors})

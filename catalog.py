@@ -20,6 +20,7 @@ import sources
 log = logging.getLogger("catalog")
 DB = Path(os.getenv("CATALOG_DB", "/app/data/catalog.db"))
 PAUSE = 0.4
+ZAKAZ_PAUSE = 1.5
 MAX_PAGES = 400
 COLUMNS = ("chain", "url", "title", "price", "old_price", "discount", "card_price", "in_stock", "image", "size", "unit",
            "size_label", "unit_price", "until", "weighted")
@@ -109,8 +110,8 @@ async def crawl_silpo(session: aiohttp.ClientSession) -> list[dict]:
         for item in batch:
             weighted = (item.get("ratio") or "") == "кг"
             items.append(sources.offer(
-                "silpo", item.get("title", ""), float(item.get("displayPrice") or item.get("price") or 0),
-                item.get("displayOldPrice") or item.get("oldPrice"), (item.get("stock") or 0) > 0,
+                "silpo", item.get("title", ""), float(item.get("price") or item.get("displayPrice") or 0),
+                item.get("oldPrice") or item.get("displayOldPrice"), (item.get("stock") or 0) > 0,
                 f"https://silpo.ua/product/{item.get('slug', '')}",
                 f"https://images.silpo.ua/products/300x300/{item['icon']}" if item.get("icon") else "",
                 smart_size(item.get("displayRatio") or "", item.get("title", "")), per_kg=weighted))
@@ -150,8 +151,8 @@ async def crawl_zakaz_store(session: aiohttp.ClientSession, chain: str, store: s
             if len(batch) < 30:
                 break
             page += 1
-            await asyncio.sleep(PAUSE)
-        await asyncio.sleep(PAUSE)
+            await asyncio.sleep(ZAKAZ_PAUSE)
+        await asyncio.sleep(ZAKAZ_PAUSE)
     return [i for i in items if i["old_price"]]
 
 

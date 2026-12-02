@@ -3,6 +3,7 @@ import html
 import json
 import logging
 import re
+import time
 from urllib.parse import quote
 
 import aiohttp
@@ -67,8 +68,8 @@ async def silpo(session: aiohttp.ClientSession, query: str, limit: int) -> list[
         ratio = (item.get("displayRatio") or "").strip()
         weighted = (item.get("ratio") or "") == "кг"
         result.append(offer(
-            "silpo", item.get("title", ""), float(item.get("displayPrice") or item.get("price") or 0),
-            item.get("displayOldPrice") or item.get("oldPrice"), (item.get("stock") or 0) > 0,
+            "silpo", item.get("title", ""), float(item.get("price") or item.get("displayPrice") or 0),
+            item.get("oldPrice") or item.get("displayOldPrice"), (item.get("stock") or 0) > 0,
             f"https://silpo.ua/product/{item.get('slug', '')}",
             f"https://images.silpo.ua/products/300x300/{item['icon']}" if item.get("icon") else "",
             units.parse_size(ratio) or units.parse_size(item.get("title", "")), per_kg=weighted,
@@ -93,10 +94,25 @@ def zakaz_item(chain: str, item: dict) -> dict:
                  store_category=str(item.get("category_id") or "").rsplit("-", 1)[0].replace("-", " "))
 
 
+ZAKAZ_LIMIT = asyncio.Semaphore(3)
+zakaz_pause = {"until": 0.0}
+
+
+class ZakazBusy(Exception):
+    pass
+
+
 async def zakaz(session: aiohttp.ClientSession, chain: str, store: str, query: str, limit: int) -> list[dict]:
+    if time.time() < zakaz_pause["until"]:
+        raise ZakazBusy(f"zakaz.ua обмежив запити ще на {int(zakaz_pause['until'] - time.time())} с")
     url = f"https://stores-api.zakaz.ua/stores/{store}/products/search/"
-    async with session.get(url, params={"q": query, "per_page": limit}) as response:
-        data = await response.json(content_type=None)
+    async with ZAKAZ_LIMIT:
+        async with session.get(url, params={"q": query, "per_page": limit}) as response:
+            if response.status == 429:
+                wait = int(response.headers.get("Retry-After", "120") or 120)
+                zakaz_pause["until"] = time.time() + min(max(wait, 30), 600)
+                raise ZakazBusy(f"zakaz.ua обмежив запити на {wait} с")
+            data = await response.json(content_type=None)
     return [zakaz_item(chain, item) for item in data.get("results", [])]
 
 
@@ -245,16 +261,19 @@ async def avrora(session: aiohttp.ClientSession, query: str, limit: int) -> list
     return parse_avrora(text)[:limit]
 
 
-async def search(query: str, limit: int = 40) -> tuple[list[dict], dict[str, str]]:
+async def search(query: str, limit: int = 40, with_zakaz: bool = True) -> tuple[list[dict], dict[str, str]]:
     async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
         jobs = {"silpo": silpo(session, query, limit), "fora": fora(session, query, limit),
                 "varus": varus(session, query, limit), "atb": atb(session, query, limit),
                 "avrora": avrora(session, query, limit), "rozetka": rozetka(session, query, limit)}
-        jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
+        if with_zakaz:
+            jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
         results = await asyncio.gather(*jobs.values(), return_exceptions=True)
     offers, errors = [], {}
     for chain, result in zip(jobs, results):
-        if isinstance(result, Exception):
+        if isinstance(result, ZakazBusy):
+            errors[chain] = str(result)
+        elif isinstance(result, Exception):
             log.warning("Source failed", extra={"chain": chain, "error": repr(result)[:200]})
             errors[chain] = repr(result)[:120]
         else:
