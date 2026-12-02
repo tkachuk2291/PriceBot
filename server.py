@@ -1,10 +1,13 @@
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 from aiohttp import web
 
@@ -15,6 +18,7 @@ PAGE = Path(__file__).with_name("index.html")
 PORT = int(os.getenv("PORT", "8080"))
 PREFIX = os.getenv("URL_PREFIX", "/price")
 CACHE_TTL = 600
+INIT_TTL = 24 * 3600
 CACHE: dict[str, tuple[float, dict]] = {}
 RU_UA = str.maketrans({"ы": "и", "и": "і", "э": "е", "ё": "е", "ъ": "'"})
 STOP = {"і", "й", "та", "з", "із", "для", "в", "у", "на", "и", "с"}
@@ -71,6 +75,38 @@ async def run_search(query: str) -> dict:
     return data
 
 
+def allowed_ids() -> set[int]:
+    return {int(x) for x in os.getenv("ALLOWED_IDS", "").replace(" ", "").split(",") if x.isdigit()}
+
+
+def telegram_user(init_data: str) -> int | None:
+    token = os.getenv("BOT_TOKEN", "")
+    if not token or not init_data:
+        return None
+    fields = dict(parse_qsl(init_data, keep_blank_values=True))
+    received = fields.pop("hash", "")
+    check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), received):
+        return None
+    if time.time() - int(fields.get("auth_date", 0) or 0) > INIT_TTL:
+        return None
+    try:
+        user = json.loads(fields.get("user", "{}")).get("id")
+    except json.JSONDecodeError:
+        return None
+    ids = allowed_ids()
+    return user if user and (not ids or user in ids) else None
+
+
+@web.middleware
+async def guard(request: web.Request, handler):
+    if "/api/" in request.path and os.getenv("OPEN_ACCESS") != "1":
+        if telegram_user(request.headers.get("X-Init-Data", "")) is None:
+            return web.json_response({"error": "forbidden"}, status=403)
+    return await handler(request)
+
+
 async def page(request: web.Request) -> web.Response:
     return web.Response(text=PAGE.read_text(encoding="utf-8"), content_type="text/html",
                         headers={"Cache-Control": "no-store"})
@@ -84,7 +120,7 @@ async def search(request: web.Request) -> web.Response:
 
 
 def build_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[guard])
     for prefix in ("", PREFIX):
         app.router.add_get(prefix + "/", page)
         app.router.add_get(prefix + "/api/search", search)

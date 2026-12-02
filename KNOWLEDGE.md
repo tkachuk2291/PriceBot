@@ -18,7 +18,8 @@
 ## Запуск
 - `docker compose -p pricebot --env-file stack.env up -d --build`; порт `127.0.0.1:8093`.
 - `stack.env` (не в git): `BOT_TOKEN=…`, за потреби `WEBAPP_URL=…`.
-- Публікація: `tailscale serve`/`funnel` шляхом `/price` (потрібен sudo, робить власник).
+- Публікація: `sudo tailscale funnel --bg --https=8443 --set-path /price http://127.0.0.1:8093` (публічно; робить власник).
+- Захист: `/api/` відповідає лише на запити з Telegram — заголовок `X-Init-Data` перевіряється HMAC з `BOT_TOKEN` (TTL 24 год); `ALLOWED_IDS` — необов'язковий список Telegram id; `OPEN_ACCESS=1` вимикає перевірку (лише для тестів).
 
 ## Обмеження
 - Наявність і ціни — для одного магазину/регіону за замовчуванням кожної мережі (переважно Київ, Varus — регіон за замовчуванням сайту).
