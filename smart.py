@@ -114,7 +114,11 @@ def allowance(word: str) -> int:
 
 
 def stem(word: str) -> str:
-    return word[:max(3, len(word) - 2)] if len(word) > 4 and not word[0].isdigit() else word
+    if len(word) <= 4 or word[0].isdigit():
+        return word
+    if len(word) >= 7:
+        return word[:max(4, len(word) - 3)]
+    return word[:max(3, len(word) - 2)]
 
 
 def load_vocab() -> None:
