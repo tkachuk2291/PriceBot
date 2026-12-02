@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import access
+import smart
 import sources
 
 log = logging.getLogger("pricebot")
@@ -21,59 +22,60 @@ PREFIX = os.getenv("URL_PREFIX", "/price")
 CACHE_TTL = 600
 INIT_TTL = 24 * 3600
 CACHE: dict[str, tuple[float, dict]] = {}
-RU_UA = str.maketrans({"ы": "и", "и": "і", "э": "е", "ё": "е", "ъ": "'"})
-STOP = {"і", "й", "та", "з", "із", "для", "в", "у", "на", "и", "с"}
-
-
-def fold(text: str) -> str:
-    text = text.lower().replace("ʼ", "'").replace("’", "'")
-    return re.sub(r"[^0-9a-zа-яіїєґ',.%]+", " ", text)
-
-
-def stems(query: str) -> list[list[str]]:
-    result = []
-    for word in fold(query).split():
-        if word in STOP:
-            continue
-        cut = word[:max(3, len(word) - 2)] if len(word) > 4 else word
-        variants = {cut, cut.translate(RU_UA)}
-        variants.add(cut.replace("и", "і").replace("ы", "и"))
-        variants.add(cut.replace(",", "."))
-        variants.add(cut.replace(".", ","))
-        result.append(sorted(variants))
-    return result
-
-
-def relevant(query_stems: list[list[str]], title: str) -> bool:
-    text = fold(title)
-    return all(any(variant in text for variant in variants) for variants in query_stems)
+WARMUP = ["молоко", "хліб", "сир", "масло", "яйця", "кава", "чай", "цукор", "борошно", "гречка", "рис",
+          "макарони", "олія", "ковбаса", "сосиски", "курка", "свинина", "риба", "пиво", "вода", "сік", "горілка",
+          "вино", "шоколад", "цукерки", "печиво", "морозиво", "чипси", "насіння", "горіхи", "картопля", "яблука",
+          "банани", "йогурт", "кефір", "сметана", "майонез", "кетчуп", "мило", "шампунь", "порошок", "підгузки", "корм"]
 
 
 async def run_search(query: str) -> dict:
-    key = fold(query).strip()
+    key = " ".join(smart.words(query))
     cached = CACHE.get(key)
     if cached and time.time() - cached[0] < CACHE_TTL:
         return cached[1]
     started = time.time()
-    offers, errors = await sources.search(query)
-    wanted = stems(query)
+    understood, variants = smart.understand(query)
+    offers, errors = [], {}
+    for variant in variants:
+        found, failed = await sources.search(variant)
+        offers += found
+        errors.update({k: v for k, v in failed.items() if k not in errors})
+    smart.learn([item["title"] for item in offers])
     seen, kept = set(), []
     for item in offers:
-        if not item["price"] or not relevant(wanted, item["title"]):
+        if not item["price"] or not smart.relevant(understood, item["title"]):
             continue
         mark = (item["chain"], item["title"].lower(), item["price"])
         if mark in seen:
             continue
         seen.add(mark)
+        item["match"] = smart.match_level(understood, item["title"])
         kept.append(item)
-    data = {"query": query, "count": len(kept), "items": kept, "errors": errors,
-            "chains": sources.CHAINS, "seconds": round(time.time() - started, 1), "at": int(time.time())}
+    for chain in {item["chain"] for item in kept}:
+        errors.pop(chain, None)
+    data = {"query": query, "understood": understood if understood != key else "", "count": len(kept), "items": kept,
+            "errors": errors, "chains": sources.CHAINS, "seconds": round(time.time() - started, 1), "at": int(time.time())}
     CACHE[key] = (time.time(), data)
     if len(CACHE) > 300:
         for old in sorted(CACHE, key=lambda k: CACHE[k][0])[:100]:
             CACHE.pop(old, None)
-    log.info("Search %r: %s offers in %ss, failed: %s", query, len(kept), data["seconds"], ",".join(errors) or "-")
+    log.info("Search", extra={"query": query, "understood": understood, "offers": len(kept),
+                              "seconds": data["seconds"], "failed": ",".join(errors) or "-"})
     return data
+
+
+async def warmup() -> None:
+    if smart.vocab_size() > 3000:
+        return
+    for word in WARMUP:
+        try:
+            offers, _ = await sources.search(word)
+            smart.learn([item["title"] for item in offers])
+        except Exception as error:
+            log.warning("Warmup search failed", extra={"word": word, "error": str(error)[:120]})
+        await asyncio.sleep(3)
+    smart.save_vocab()
+    log.info("Vocabulary ready", extra={"words": smart.vocab_size()})
 
 
 def telegram_identity(init_data: str) -> dict | None:
@@ -240,6 +242,8 @@ async def main() -> None:
     runner = web.AppRunner(build_app())
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    smart.load_vocab()
+    background = asyncio.create_task(warmup())
     url = os.getenv("WEBAPP_URL", "")
     log.info("Web app on port %s, public url %s", PORT, url or "-")
     if os.getenv("BOT_TOKEN") and url:

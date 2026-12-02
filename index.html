@@ -128,7 +128,7 @@ function filtered() {
   let items = d.items.filter(i => (!state.stock || i.in_stock !== false) && (!state.sale || i.discount > 0)
     && (!state.chains.size || state.chains.has(i.chain)) && (!state.size || i.size_label === state.size));
   const key = { price: i => i.price, unit: i => i.unit_price ?? Infinity, discount: i => -i.discount }[state.sort];
-  return items.sort((a, b) => key(a) - key(b) || a.price - b.price);
+  return items.sort((a, b) => (b.match || 0) - (a.match || 0) || key(a) - key(b) || a.price - b.price);
 }
 
 function chip(text, on, action, count) {
@@ -150,9 +150,17 @@ function render() {
   const items = filtered();
   const failed = Object.keys(d.errors || {});
   $("err").textContent = failed.length ? "Не відповіли: " + failed.map(c => d.chains[c] || c).join(", ") : "";
-  $("meta").textContent = `«${d.query}»: ${items.length} з ${d.count} · ${Object.keys(byChain).length} мереж · ${d.seconds ?? 0} с`;
+  $("meta").innerHTML = (d.understood ? `Показано для: <b>${esc(d.understood)}</b><br>` : "") +
+    `«${esc(d.query)}»: ${items.length} з ${d.count} · ${Object.keys(byChain).length} мереж · ${d.seconds ?? 0} с`;
   if (!items.length) { $("list").innerHTML = '<div class="empty">Нічого не знайшлося з такими фільтрами</div>'; return; }
-  $("list").innerHTML = items.slice(0, 200).map((i, n) => card(i, n === 0)).join("");
+  let html = "", tier = null;
+  items.slice(0, 200).forEach((i, n) => {
+    const level = (i.match || 0) >= 30 ? "exact" : "near";
+    if (level !== tier && n > 0 && level === "near") html += '<div class="label">Схожі товари</div>';
+    tier = level;
+    html += card(i, n === 0);
+  });
+  $("list").innerHTML = html;
 }
 
 function card(i, first) {
