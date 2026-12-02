@@ -132,7 +132,15 @@ def load_vocab() -> None:
 
 
 def save_vocab() -> None:
+    try:
+        stored = json.loads(VOCAB_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stored = {}
     with _lock:
+        for key, value in stored.items():
+            word = unmix(key)
+            if pure(word) and isinstance(value, int) and value > _vocab.get(word, 0):
+                _vocab[word] = value
         data = dict(_vocab.most_common(60000))
         _dirty["n"] = 0
     VOCAB_FILE.parent.mkdir(parents=True, exist_ok=True)
