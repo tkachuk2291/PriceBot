@@ -141,7 +141,7 @@ async def run_bot(url: str) -> None:
             return
         if access.should_ask(user.id):
             log.info("Access requested", extra={"event": "access_request", "user_id": user.id,
-                                                "name": user.full_name, "username": user.username or ""})
+                                                "user_name": user.full_name, "username": user.username or ""})
         await message.answer("🔒 Доступ поки не надано. Я надіслав запит адміну — щойно він підтвердить, натисни /start ще раз.")
 
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Ціни", web_app=WebAppInfo(url=url)))
@@ -156,6 +156,8 @@ class JsonFormatter(logging.Formatter):
         data = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created)), "level": record.levelname,
                 "bot": "pricebot", "logger": record.name, "msg": record.getMessage()}
         data.update({k: v for k, v in vars(record).items() if k not in RESERVED})
+        if "user_name" in data:
+            data["name"] = data.pop("user_name")
         if record.exc_info:
             data["exc_type"] = record.exc_info[0].__name__
             data["exc_msg"] = str(record.exc_info[1])
