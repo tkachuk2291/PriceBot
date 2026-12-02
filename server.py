@@ -13,6 +13,7 @@ from aiohttp import web
 
 import access
 import catalog
+import categories
 import history
 import llm
 import smart
@@ -38,29 +39,39 @@ async def run_search(query: str, ai: bool = False) -> dict:
         return cached[1]
     started = time.time()
     understood, variants = smart.understand(query)
-    offers, errors = [], {}
-    for variant in variants:
-        found, failed = await sources.search(variant)
+    offers, errors, wider = [], {}, {}
+    extra = categories.expansions(understood)
+    results = await asyncio.gather(*(sources.search(v) for v in variants), *(sources.search(e, 20) for e in extra))
+    for found, failed in results[:len(variants)]:
         offers += found
         errors.update({k: v for k, v in failed.items() if k not in errors})
+    for phrase, (found, _) in zip(extra, results[len(variants):]):
+        for item in found:
+            wider[id(item)] = phrase
+        offers += found
     smart.learn([item["title"] for item in offers])
     try:
         offers += await asyncio.to_thread(catalog.find, understood, ("velmart",))
     except Exception as error:
         errors["velmart"] = repr(error)[:120]
+    query_cat = categories.query_category(understood)
     seen, kept = set(), []
     for item in offers:
-        if not item["price"] or not smart.relevant(understood, item["title"]):
+        if not item["price"] or not (smart.relevant(understood, item["title"])
+                                     or (id(item) in wider and smart.relevant(wider[id(item)], item["title"]))):
             continue
         mark = (item["chain"], item["title"].lower(), item["price"])
         if mark in seen:
             continue
         seen.add(mark)
-        item["match"] = smart.match_level(understood, item["title"])
+        item["match"] = max(smart.match_level(understood, item["title"]),
+                            25 if id(item) in wider and smart.match_level(wider[id(item)], item["title"]) >= 20 else 0)
+        item["in_query_cat"] = int(bool(query_cat) and item.get("category") == query_cat)
         kept.append(item)
     for chain in {item["chain"] for item in kept}:
         errors.pop(chain, None)
     data = {"query": query, "understood": understood if understood != key else "", "count": len(kept), "items": kept,
+            "query_category": query_cat,
             "errors": errors, "chains": sources.CHAINS, "seconds": round(time.time() - started, 1), "at": int(time.time())}
     if not data.get("ai_pending"):
         CACHE[key] = (time.time(), data)
