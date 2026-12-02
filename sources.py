@@ -63,7 +63,7 @@ def offer(chain: str, title: str, price: float, old_price: float | None, in_stoc
 
 
 async def silpo(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
-    params = {"limit": limit, "offset": 0, "search": query, "deliveryType": "DeliveryHome", "includeChildCategories": "true"}
+    params = {"limit": max(limit, 100), "offset": 0, "search": query, "deliveryType": "DeliveryHome", "includeChildCategories": "true"}
     async with session.get(SILPO, params=params) as response:
         data = await response.json(content_type=None)
     result = []
