@@ -80,6 +80,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
   <div id="filters"></div>
 </div>
 <div class="meta" id="meta"></div>
+<div class="meta" id="ai"></div>
 <div class="err" id="err"></div>
 <div class="list" id="list"><div class="empty">Напиши назву товару — покажу ціни, знижки й наявність у всіх мережах</div></div>
 <script>
@@ -125,7 +126,20 @@ async function hint() {
   } catch {}
 }
 
-async function ask(q) {
+let aiTimer = null;
+async function waitAi(q, tries = 0) {
+  clearTimeout(aiTimer);
+  if (!state.data || state.data.query !== q || tries > 45) { $("ai").textContent = ""; return; }
+  try {
+    const r = await fetch("api/ai?q=" + encodeURIComponent(q), { headers: authHeaders() });
+    const d = await r.json();
+    if (d.status === "pending") { aiTimer = setTimeout(() => waitAi(q, tries + 1), 2000); return; }
+    $("ai").textContent = "";
+    if (d.fixed) ask(q, true);
+  } catch { aiTimer = setTimeout(() => waitAi(q, tries + 1), 3000); }
+}
+
+async function ask(q, again = false) {
   q = q.trim();
   if (q.length < 2) return;
   $("q").value = q;
@@ -136,11 +150,12 @@ async function ask(q) {
   $("list").innerHTML = '<div class="spin"></div>';
   $("meta").textContent = ""; $("err").textContent = "";
   try {
-    const r = await fetch("api/search?q=" + encodeURIComponent(q), { headers: authHeaders() });
+    const r = await fetch("api/search?q=" + encodeURIComponent(q) + (again ? "&again=1" : ""), { headers: authHeaders() });
     if (r.status === 403) { checkGate(); throw new Error("немає доступу"); }
     if (!r.ok) throw new Error("сервер відповів " + r.status);
     state.data = await r.json();
     render();
+    if (state.data.ai_pending && !again) { $("ai").textContent = "🤖 Уточнюю запит…"; waitAi(q); }
   } catch (e) {
     $("list").innerHTML = `<div class="empty">Не вдалося знайти: ${esc(e.message)}</div>`;
   }
@@ -175,7 +190,7 @@ function render() {
   const items = filtered();
   const failed = Object.keys(d.errors || {});
   $("err").textContent = failed.length ? "Не відповіли: " + failed.map(c => d.chains[c] || c).join(", ") : "";
-  $("meta").innerHTML = (d.understood ? `Показано для: <b>${esc(d.understood)}</b><br>` : "") +
+  $("meta").innerHTML = (d.understood ? `${d.by_ai ? "🤖 Уточнено" : "Показано для"}: <b>${esc(d.understood)}</b><br>` : "") +
     `«${esc(d.query)}»: ${items.length} з ${d.count} · ${Object.keys(byChain).length} мереж · ${d.seconds ?? 0} с`;
   if (!items.length) { $("list").innerHTML = '<div class="empty">Нічого не знайшлося з такими фільтрами</div>'; return; }
   let html = "", tier = null;

@@ -318,3 +318,34 @@ def suggest(text: str, limit: int = 8) -> dict:
         if len(complete) >= limit:
             break
     return {"fixed": fixed, "complete": complete}
+
+
+def unknown_words(query: str) -> list[str]:
+    result = []
+    with _lock:
+        for word in query_words(query):
+            if len(word) < 3 or word[0].isdigit() or word in SLANG or word.translate(RU_UA) in SLANG:
+                continue
+            if _vocab.get(word, 0) >= 2 or any(c.startswith(word) for c, n in _vocab.items() if n >= 2):
+                continue
+            result.append(word)
+    return result
+
+
+def neighbors(query: str, per_word: int = 8) -> list[str]:
+    found: list[str] = []
+    with _lock:
+        items = [(c, n) for c, n in _vocab.items() if n >= 2]
+    for word in query_words(query):
+        if len(word) < 3 or word[0].isdigit():
+            continue
+        key = loose(word)
+        scored = []
+        for candidate, count in items:
+            if abs(len(candidate) - len(word)) > 3:
+                continue
+            gap = min(distance(word, candidate, 2), distance(key, loose(candidate), 2))
+            if gap <= 2:
+                scored.append((gap, -count, candidate))
+        found += [c for _, _, c in sorted(scored)[:per_word]]
+    return list(dict.fromkeys(found))

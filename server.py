@@ -13,6 +13,8 @@ from aiohttp import web
 
 import access
 import catalog
+import history
+import llm
 import smart
 import sources
 
@@ -29,7 +31,7 @@ WARMUP = ["молоко", "хліб", "сир", "масло", "яйця", "ка�
           "банани", "йогурт", "кефір", "сметана", "майонез", "кетчуп", "мило", "шампунь", "порошок", "підгузки", "корм"]
 
 
-async def run_search(query: str) -> dict:
+async def run_search(query: str, ai: bool = False) -> dict:
     key = " ".join(smart.words(query))
     cached = CACHE.get(key)
     if cached and time.time() - cached[0] < CACHE_TTL:
@@ -60,10 +62,22 @@ async def run_search(query: str) -> dict:
         errors.pop(chain, None)
     data = {"query": query, "understood": understood if understood != key else "", "count": len(kept), "items": kept,
             "errors": errors, "chains": sources.CHAINS, "seconds": round(time.time() - started, 1), "at": int(time.time())}
-    CACHE[key] = (time.time(), data)
+    if not data.get("ai_pending"):
+        CACHE[key] = (time.time(), data)
     if len(CACHE) > 300:
         for old in sorted(CACHE, key=lambda k: CACHE[k][0])[:100]:
             CACHE.pop(old, None)
+    unknown = smart.unknown_words(query)
+    if (unknown or len(kept) < 5) and not ai:
+        fixed = llm.cached(query)
+        if fixed and smart.words(fixed) != smart.words(understood) and not ai:
+            better = await run_search(fixed, ai=True)
+            if better["count"] >= len(kept):
+                better = dict(better, query=query, understood=fixed, by_ai=True)
+                CACHE[key] = (time.time(), better)
+                return better
+        elif fixed is None:
+            data["ai_pending"] = llm.start(query, smart.neighbors(query) + unknown)
     log.info("Search", extra={"query": query, "understood": understood, "offers": len(kept),
                               "seconds": data["seconds"], "failed": ",".join(errors) or "-"})
     return data
@@ -164,7 +178,25 @@ async def search(request: web.Request) -> web.Response:
     query = request.query.get("q", "").strip()[:80]
     if len(query) < 2:
         return web.json_response({"query": query, "count": 0, "items": [], "errors": {}, "chains": sources.CHAINS})
-    return web.json_response(await run_search(query), dumps=lambda d: json.dumps(d, ensure_ascii=False))
+    data = await run_search(query)
+    user = request.get("tg_user") or {}
+    if request.query.get("again") != "1":
+        try:
+            await asyncio.to_thread(history.record, user, query, data)
+        except Exception as error:
+            log.warning("Search history not saved", extra={"error": repr(error)[:200]})
+        log.info("User search", extra={"event": "stat", "stat": "search", "user_id": user.get("id"),
+                                       "user_name": user.get("first_name", ""), "username": user.get("username", ""),
+                                       "query": query, "understood": data.get("understood", ""),
+                                       "result": "found" if data.get("count") else "empty"})
+    return web.json_response(data, dumps=lambda d: json.dumps(d, ensure_ascii=False))
+
+
+async def ai_state(request: web.Request) -> web.Response:
+    query = request.query.get("q", "").strip()[:80]
+    fixed = llm.cached(query)
+    status = "pending" if llm.pending(query) else ("done" if fixed is not None else "none")
+    return web.json_response({"status": status, "fixed": fixed or ""}, dumps=lambda d: json.dumps(d, ensure_ascii=False))
 
 
 async def suggest(request: web.Request) -> web.Response:
@@ -179,6 +211,7 @@ def build_app() -> web.Application:
         app.router.add_get(prefix + "/", page)
         app.router.add_get(prefix + "/api/search", search)
         app.router.add_get(prefix + "/api/suggest", suggest)
+        app.router.add_get(prefix + "/api/ai", ai_state)
         app.router.add_get(prefix + "/api/access", access_state)
         app.router.add_post(prefix + "/api/access/request", access_request)
     return app
@@ -255,6 +288,7 @@ async def main() -> None:
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     smart.load_vocab()
+    llm.load_cache()
     background = [asyncio.create_task(warmup()), asyncio.create_task(catalog.loop())]
     url = os.getenv("WEBAPP_URL", "")
     log.info("Web app on port %s, public url %s", PORT, url or "-")

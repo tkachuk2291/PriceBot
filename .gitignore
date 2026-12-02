@@ -1,3 +1,4 @@
 stack.env
 __pycache__/
 data/
+claude-bridge/
