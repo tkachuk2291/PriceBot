@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     volumes:
       - /home/server/.local/share/adminbot/access:/access:ro
+      - ./data:/app/data
     ports:
       - "127.0.0.1:8093:8080"
     environment:

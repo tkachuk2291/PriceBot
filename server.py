@@ -139,13 +139,37 @@ async def run_bot(url: str) -> None:
         if access.allowed(user.id):
             await message.answer("Пошук товарів і акцій по всіх мережах — у міні-застосунку 👇", reply_markup=button)
             return
-        if access.should_ask(user.id):
+        fresh = access.wait_for(user.id, message.chat.id)
+        if fresh or access.should_ask(user.id):
+            access.should_ask(user.id)
             log.info("Access requested", extra={"event": "access_request", "user_id": user.id,
                                                 "user_name": user.full_name, "username": user.username or ""})
-        await message.answer("🔒 Доступ поки не надано. Я надіслав запит адміну — щойно він підтвердить, натисни /start ще раз.")
+        if fresh:
+            await message.answer("⏳ Запит на доступ надіслано адміну. Чекаємо на підтвердження — я напишу, щойно буде рішення.")
+        else:
+            await message.answer("⏳ Ще чекаємо на підтвердження адміна. Я напишу, щойно він вирішить.")
+
+    async def announce() -> None:
+        while True:
+            for user_id, chat_id, granted in access.decided():
+                text = ("✅ Доступ надано! Відкривай пошук цін 👇" if granted
+                        else "❌ На жаль, у доступі відмовлено.")
+                try:
+                    await bot.send_message(chat_id, text, reply_markup=button if granted else None)
+                    access.forget(user_id)
+                    log.info("Access decision sent", extra={"user_id": user_id, "granted": granted})
+                except Exception as error:
+                    log.warning("Access decision not sent", extra={"user_id": user_id, "error": str(error)[:200]})
+                    if "blocked" in str(error).lower() or "not found" in str(error).lower():
+                        access.forget(user_id)
+            await asyncio.sleep(5)
 
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Ціни", web_app=WebAppInfo(url=url)))
-    await dispatcher.start_polling(bot)
+    notifier = asyncio.create_task(announce())
+    try:
+        await dispatcher.start_polling(bot)
+    finally:
+        notifier.cancel()
 
 
 RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
