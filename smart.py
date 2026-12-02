@@ -18,7 +18,7 @@ SLANG = {
     "мука": "борошно", "крупа": "крупа", "гречка": "гречана", "рис": "рис", "макароны": "макарони",
     "спагетти": "спагеті", "масло": "масло", "подсолнечное": "соняшникова", "растительное": "олія", "олия": "олія",
     "майонез": "майонез", "кетчуп": "кетчуп", "горчица": "гірчиця", "уксус": "оцет", "чай": "чай", "кофе": "кава",
-    "кофи": "кава", "какао": "какао", "сок": "сік", "соки": "сік", "вода": "вода", "минералка": "мінеральна",
+    "кофи": "кава", "кафе": "кава", "кофеек": "кава", "кофеёк": "кава", "кофейок": "кава", "кофейку": "кава", "какао": "какао", "сок": "сік", "соки": "сік", "вода": "вода", "минералка": "мінеральна",
     "газировка": "газований", "пиво": "пиво", "пивко": "пиво", "водка": "горілка", "водяра": "горілка",
     "вино": "вино", "коньяк": "коньяк", "ром": "ром", "виски": "віскі", "вискарь": "віскі", "шампанское": "ігристе",
     "шоколад": "шоколад", "шоколадка": "шоколад", "конфеты": "цукерки", "конфета": "цукерки", "печенье": "печиво",
@@ -172,10 +172,14 @@ def correct(word: str) -> str:
         return SLANG[plain]
     if len(word) < 4 or word[0].isdigit():
         return word
+    single = re.sub(r"(.)\1+", r"\1", word)
+    if single != word and _vocab.get(word, 0) < 2:
+        return correct(single)
     limit = allowance(word)
-    slang = [(distance(plain, key, limit), key) for key in SLANG
-             if len(plain) >= 5 and abs(len(key) - len(plain)) <= limit]
-    slang = [item for item in slang if item[0] <= limit]
+    slang = [(distance(plain, key, limit + 1), key) for key in SLANG
+             if len(plain) >= 5 and abs(len(key) - len(plain)) <= limit + 1]
+    slang = [(gap, key) for gap, key in slang
+             if gap <= limit or (gap == limit + 1 and key[:3] == plain[:3])]
     with _lock:
         if any(c.startswith(word) for c, n in _vocab.items() if n >= 2 and len(c) > len(word)):
             return word
@@ -236,7 +240,8 @@ def apply_brands(text: str) -> str:
 
 def understand(query: str) -> tuple[str, list[str]]:
     original = query_words(apply_brands(query))
-    fixed = [correct(w) for w in original]
+    brand_words = {w for brand in BRANDS.values() for w in words(brand)}
+    fixed = [w if w in brand_words else correct(w) for w in original]
     text = " ".join(fixed)
     variants = [text]
     latin_text = " ".join(latin(w) if not w.isascii() and w not in SLANG.values() and w[0].isalpha() else w for w in fixed)
