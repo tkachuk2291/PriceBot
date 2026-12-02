@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Ціни</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  --bg: var(--tg-theme-secondary-bg-color, #f1f2f6);
+  --card: var(--tg-theme-bg-color, #ffffff);
+  --text: var(--tg-theme-text-color, #15171c);
+  --muted: var(--tg-theme-hint-color, #8a8f9c);
+  --accent: var(--tg-theme-button-color, #2f7cf6);
+  --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  --line: rgba(127, 133, 150, .18);
+  --ok: #1fa45b;
+  --bad: #e5483f;
+  --sale: #ff5a1f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-tg]) { --bg: #0f1115; --card: #1a1d24; --text: #eef0f4; --muted: #8b92a3; --line: rgba(255, 255, 255, .08); }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+.top { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 12px 16px 8px; }
+.search { display: flex; gap: 8px; }
+.search input { flex: 1; min-width: 0; border: 0; border-radius: 12px; padding: 12px 14px; font-size: 16px; background: var(--card); color: var(--text); outline: none; box-shadow: 0 0 0 1px var(--line); }
+.search input:focus { box-shadow: 0 0 0 2px var(--accent); }
+.search button { border: 0; border-radius: 12px; padding: 0 16px; background: var(--accent); color: var(--accent-text); font-size: 15px; font-weight: 600; }
+.chips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 2px; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; border: 0; border-radius: 999px; padding: 6px 12px; background: var(--card); color: var(--text); font-size: 13px; box-shadow: 0 0 0 1px var(--line); white-space: nowrap; }
+.chip.on { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+.chip small { opacity: .7; margin-left: 4px; }
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 0 0; }
+.meta { color: var(--muted); font-size: 13px; padding: 4px 16px 8px; }
+.list { padding: 0 16px 32px; display: grid; gap: 8px; }
+.item { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; background: var(--card); border-radius: 14px; padding: 10px 12px; box-shadow: 0 0 0 1px var(--line); }
+.item.out { opacity: .55; }
+.item img, .item .ph { width: 64px; height: 64px; border-radius: 10px; object-fit: contain; background: #fff; }
+.item .ph { display: grid; place-items: center; font-size: 26px; background: var(--bg); }
+.name { font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sub { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--muted); align-items: center; }
+.badge { border-radius: 6px; padding: 1px 6px; font-weight: 600; font-size: 11px; color: #fff; }
+.stock { font-weight: 600; }
+.stock.yes { color: var(--ok); }
+.stock.no { color: var(--bad); }
+.price { text-align: right; white-space: nowrap; }
+.price b { font-size: 17px; }
+.price s { display: block; color: var(--muted); font-size: 12px; }
+.price .off { display: inline-block; margin-top: 2px; background: var(--sale); color: #fff; border-radius: 6px; padding: 0 5px; font-size: 11px; font-weight: 700; }
+.price .per { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.price .card { display: block; color: var(--sale); font-size: 11px; }
+.best { box-shadow: 0 0 0 2px var(--ok); }
+.empty { text-align: center; color: var(--muted); padding: 48px 24px; }
+.spin { width: 28px; height: 28px; margin: 40px auto; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: r .8s linear infinite; }
+@keyframes r { to { transform: rotate(360deg); } }
+.err { color: var(--bad); font-size: 12px; padding: 0 16px 6px; }
+</style>
+</head>
+<body>
+<div class="top">
+  <form class="search" onsubmit="go(event)">
+    <input id="q" type="search" placeholder="Назва товару: молоко 2,5, кава Jacobs…" autocomplete="off" enterkeyhint="search">
+    <button>Знайти</button>
+  </form>
+  <div class="chips" id="recent"></div>
+  <div id="filters"></div>
+</div>
+<div class="meta" id="meta"></div>
+<div class="err" id="err"></div>
+<div class="list" id="list"><div class="empty">Напиши назву товару — покажу ціни, знижки й наявність у всіх мережах</div></div>
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); document.documentElement.dataset.tg = "1"; }
+const COLORS = { silpo: "#ff6b00", atb: "#d6232b", fora: "#e4002b", varus: "#00843d", novus: "#7ab929", metro: "#003d7c",
+  auchan: "#e2001a", megamarket: "#b5121b", ultramarket: "#6a1b9a", cosmos: "#0072bc", ekomarket: "#2e7d32", zaraz: "#ff8f00" };
+const SORTS = [["price", "Дешевші"], ["unit", "За кг / л / шт"], ["discount", "Більша знижка"]];
+const state = { data: null, sort: "price", stock: true, sale: false, chains: new Set(), size: "" };
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = v => v == null ? "" : Number(v).toFixed(2).replace(/\.00$/, "");
+
+function recent() {
+  try { return JSON.parse(localStorage.getItem("recent") || "[]"); } catch { return []; }
+}
+function remember(q) {
+  try { localStorage.setItem("recent", JSON.stringify([q, ...recent().filter(x => x !== q)].slice(0, 8))); } catch {}
+}
+function drawRecent() {
+  $("recent").innerHTML = recent().map(q => `<button class="chip" onclick="ask('${esc(q).replace(/'/g, "\\'")}')">${esc(q)}</button>`).join("");
+}
+
+function go(e) { e.preventDefault(); ask($("q").value); }
+
+async function ask(q) {
+  q = q.trim();
+  if (q.length < 2) return;
+  $("q").value = q;
+  $("q").blur();
+  remember(q);
+  drawRecent();
+  state.chains.clear(); state.size = "";
+  $("list").innerHTML = '<div class="spin"></div>';
+  $("meta").textContent = ""; $("err").textContent = "";
+  try {
+    const r = await fetch("api/search?q=" + encodeURIComponent(q));
+    if (!r.ok) throw new Error("сервер відповів " + r.status);
+    state.data = await r.json();
+    render();
+  } catch (e) {
+    $("list").innerHTML = `<div class="empty">Не вдалося знайти: ${esc(e.message)}</div>`;
+  }
+}
+
+function filtered() {
+  const d = state.data;
+  let items = d.items.filter(i => (!state.stock || i.in_stock !== false) && (!state.sale || i.discount > 0)
+    && (!state.chains.size || state.chains.has(i.chain)) && (!state.size || i.size_label === state.size));
+  const key = { price: i => i.price, unit: i => i.unit_price ?? Infinity, discount: i => -i.discount }[state.sort];
+  return items.sort((a, b) => key(a) - key(b) || a.price - b.price);
+}
+
+function chip(text, on, action, count) {
+  return `<button class="chip${on ? " on" : ""}" onclick="${action}">${text}${count != null ? `<small>${count}</small>` : ""}</button>`;
+}
+
+function render() {
+  const d = state.data;
+  if (!d) return;
+  const base = d.items.filter(i => (!state.stock || i.in_stock !== false) && (!state.sale || i.discount > 0));
+  const byChain = {}, bySize = {};
+  base.forEach(i => { byChain[i.chain] = (byChain[i.chain] || 0) + 1; if (i.size_label) bySize[i.size_label] = (bySize[i.size_label] || 0) + 1; });
+  const sizes = Object.entries(bySize).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  $("filters").innerHTML =
+    `<div class="chips">${SORTS.map(([k, t]) => chip(t, state.sort === k, `setSort('${k}')`)).join("")}
+      ${chip("✓ В наявності", state.stock, "toggle('stock')")}${chip("% Лише акції", state.sale, "toggle('sale')")}</div>
+    <div class="chips">${Object.entries(byChain).sort((a, b) => b[1] - a[1]).map(([c, n]) => chip(esc(d.chains[c] || c), state.chains.has(c), `pickChain('${c}')`, n)).join("")}</div>` +
+    (sizes.length > 1 ? `<div class="chips">${chip("Будь-який об'єм", !state.size, "pickSize('')")}${sizes.map(([s, n]) => chip(esc(s), state.size === s, `pickSize('${esc(s)}')`, n)).join("")}</div>` : "");
+  const items = filtered();
+  const failed = Object.keys(d.errors || {});
+  $("err").textContent = failed.length ? "Не відповіли: " + failed.map(c => d.chains[c] || c).join(", ") : "";
+  $("meta").textContent = `«${d.query}»: ${items.length} з ${d.count} · ${Object.keys(byChain).length} мереж · ${d.seconds ?? 0} с`;
+  if (!items.length) { $("list").innerHTML = '<div class="empty">Нічого не знайшлося з такими фільтрами</div>'; return; }
+  $("list").innerHTML = items.slice(0, 200).map((i, n) => card(i, n === 0)).join("");
+}
+
+function card(i, first) {
+  const per = i.unit_price != null ? `${money(i.unit_price)} ₴/${i.unit}` : "";
+  const stock = i.in_stock === true ? '<span class="stock yes">є</span>' : i.in_stock === false ? '<span class="stock no">немає</span>' : "";
+  const img = i.image ? `<img src="${esc(i.image)}" loading="lazy" onerror="this.outerHTML='<div class=ph>🛒</div>'">` : '<div class="ph">🛒</div>';
+  return `<div class="item${i.in_stock === false ? " out" : ""}${first ? " best" : ""}" onclick="openItem('${esc(i.url)}')">
+    ${img}
+    <div><div class="name">${esc(i.title)}</div>
+      <div class="sub"><span class="badge" style="background:${COLORS[i.chain] || "#666"}">${esc(i.chain_name)}</span>
+        ${i.size_label ? `<span>${esc(i.size_label)}</span>` : ""}${stock}${i.until ? `<span>до ${esc(i.until)}</span>` : ""}</div></div>
+    <div class="price"><b>${money(i.price)} ₴</b>
+      ${i.old_price ? `<s>${money(i.old_price)} ₴</s><span class="off">−${i.discount}%</span>` : ""}
+      ${i.card_price ? `<span class="card">з карткою ${money(i.card_price)} ₴</span>` : ""}
+      ${per ? `<span class="per">${per}</span>` : ""}</div></div>`;
+}
+
+function setSort(k) { state.sort = k; render(); }
+function toggle(k) { state[k] = !state[k]; render(); }
+function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
+function pickSize(s) { state.size = s; render(); }
+function openItem(url) { if (!url) return; tg?.openLink ? tg.openLink(url) : window.open(url, "_blank"); }
+
+drawRecent();
+</script>
+</body>
+</html>

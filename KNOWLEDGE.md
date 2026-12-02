@@ -1,0 +1,24 @@
+# PriceBot
+
+Агрегатор цен продуктових мереж України (як Hotline): Telegram-бот лише відкриває міні-застосунок, увесь пошук — у міні-застосунку. Без ШІ, тільки скрипти.
+
+## Як працює
+- `server.py` — aiohttp: `/` (index.html) і `/api/search?q=` під префіксами `""` і `/price`; кеш запиту 10 хв; фільтр релевантності `relevant()` (усі слова запиту мають бути в назві, з урахуванням закінчень і рос. літер ы/и/э); бот aiogram стартує лише коли є `BOT_TOKEN` і `WEBAPP_URL`.
+- `sources.py` — паралельний пошук по всіх мережах, кожна мережа → `offer()` (ціна, стара ціна, знижка, наявність, об'єм, ціна за кг/л/шт, дата кінця акції).
+- `units.py` — розбір об'єму з назви/поля («900г», «6х0,5 л», «1 кг»), ціна за одиницю.
+- `index.html` — міні-застосунок: сортування (ціна, за кг/л/шт, знижка), фільтри (в наявності, лише акції, мережі, об'єм), останні запити в localStorage.
+
+## Джерела (перевірено 2026-12-02, усе звичайними запитами без браузера)
+- Сільпо: `GET sf-ecom-api.silpo.ua/v1/uk/branches/00000000-…/products?search=`; `displayRatio` = об'єм, `stock` = наявність, `ratio == "кг"` — ваговий. Фото: `images.silpo.ua/products/300x300/<icon>`.
+- Фора: `POST api.catalog.ecom.fora.ua/api/2.0/exec/EcomCatalogGlobal`, метод `GetSimpleCatalogItems`, пошук у `customFilter`; об'єм у полі `unit` («900г»), наявність `quantity`. Акції: `GetPromotionCollection` + `Promos: [id]`.
+- zakaz.ua (Novus, Metro, Ашан, Мегамаркет, Ultramarket, Cosmos, Екомаркет, За Раз): `GET stores-api.zakaz.ua/stores/<id>/products/search/?q=`; ціни в копійках; `weight` у грамах; `unit == "kg"` — ваговий; київські магазини в `ZAKAZ_STORES`. Акції: `categories/<id>/products/?promotion=1`.
+- АТБ: HTML `atbmarket.com/sch?query=`; ціна `<data class="product-price__top">`, ціна з карткою `atbcard-sale__price-top`.
+- Varus: `GET varus.ua/api/catalog/vue_storefront_catalog_2/product_v2/_search` з фільтром `{"attribute":"name","value":{"like":слово}}`; ціна/наявність у `sqpp_data_region_default` (регіон за замовчуванням), фото в цьому API немає. Пошуковий сервіс сайту (multisearch з ключем із коду сайту) НЕ використовуємо.
+
+## Запуск
+- `docker compose -p pricebot --env-file stack.env up -d --build`; порт `127.0.0.1:8093`.
+- `stack.env` (не в git): `BOT_TOKEN=…`, за потреби `WEBAPP_URL=…`.
+- Публікація: `tailscale serve`/`funnel` шляхом `/price` (потрібен sudo, робить власник).
+
+## Обмеження
+- Наявність і ціни — для одного магазину/регіону за замовчуванням кожної мережі (переважно Київ, Varus — регіон за замовчуванням сайту).

@@ -1,0 +1,194 @@
+import asyncio
+import html
+import json
+import logging
+import re
+from urllib.parse import quote
+
+import aiohttp
+
+import units
+
+log = logging.getLogger(__name__)
+
+UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+      "Accept-Language": "uk"}
+TIMEOUT = aiohttp.ClientTimeout(total=15)
+
+SILPO = "https://sf-ecom-api.silpo.ua/v1/uk/branches/00000000-0000-0000-0000-000000000000/products"
+FORA = "https://api.catalog.ecom.fora.ua/api/2.0/exec/EcomCatalogGlobal"
+VARUS = "https://varus.ua/api/catalog/vue_storefront_catalog_2/product_v2/_search"
+ATB = "https://www.atbmarket.com"
+ZAKAZ_STORES = {
+    "novus": ("Novus", "482010105"),
+    "metro": ("Metro", "48215610"),
+    "auchan": ("Ашан", "48246401"),
+    "megamarket": ("Мегамаркет", "48267601"),
+    "ultramarket": ("Ultramarket", "48277601"),
+    "cosmos": ("Cosmos", "48225531"),
+    "ekomarket": ("Екомаркет", "482800030"),
+    "zaraz": ("За Раз", "482778001"),
+}
+CHAINS = {"silpo": "Сільпо", "atb": "АТБ", "fora": "Фора", "varus": "Varus",
+          **{key: name for key, (name, _) in ZAKAZ_STORES.items()}}
+
+
+def offer(chain: str, title: str, price: float, old_price: float | None, in_stock: bool | None, url: str,
+          image: str = "", size: tuple[float, str] | None = None, until: str = "", per_kg: bool = False,
+          card_price: float | None = None) -> dict:
+    title = re.sub(r"\s+", " ", html.unescape(title or "")).strip()
+    old = old_price if old_price and old_price > price else None
+    if per_kg:
+        size = (1.0, "кг")
+    size = size or units.parse_size(title)
+    per_unit = units.unit_price(price, size)
+    return {
+        "chain": chain, "chain_name": CHAINS.get(chain, chain), "title": title, "price": round(price, 2),
+        "old_price": round(old, 2) if old else None,
+        "discount": round((1 - price / old) * 100) if old else 0,
+        "card_price": card_price, "in_stock": in_stock, "url": url, "image": image,
+        "size": size[0] if size else None, "unit": size[1] if size else None,
+        "size_label": ("за 1 кг" if per_kg else units.size_label(*size)) if size else "",
+        "unit_price": per_unit[0] if per_unit else None, "until": until or "", "weighted": per_kg,
+    }
+
+
+async def silpo(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    params = {"limit": limit, "offset": 0, "search": query, "deliveryType": "DeliveryHome", "includeChildCategories": "true"}
+    async with session.get(SILPO, params=params) as response:
+        data = await response.json(content_type=None)
+    result = []
+    for item in data.get("items", []):
+        ratio = (item.get("displayRatio") or "").strip()
+        weighted = (item.get("ratio") or "") == "кг"
+        result.append(offer(
+            "silpo", item.get("title", ""), float(item.get("displayPrice") or item.get("price") or 0),
+            item.get("displayOldPrice") or item.get("oldPrice"), (item.get("stock") or 0) > 0,
+            f"https://silpo.ua/product/{item.get('slug', '')}",
+            f"https://images.silpo.ua/products/300x300/{item['icon']}" if item.get("icon") else "",
+            units.parse_size(ratio) or units.parse_size(item.get("title", "")), per_kg=weighted,
+        ))
+    return result
+
+
+async def zakaz(session: aiohttp.ClientSession, chain: str, store: str, query: str, limit: int) -> list[dict]:
+    url = f"https://stores-api.zakaz.ua/stores/{store}/products/search/"
+    async with session.get(url, params={"q": query, "per_page": limit}) as response:
+        data = await response.json(content_type=None)
+    result = []
+    for item in data.get("results", []):
+        price = (item.get("price") or 0) / 100
+        discount = item.get("discount") or {}
+        old = (discount.get("old_price") or 0) / 100 if discount.get("status") else None
+        weighted = item.get("unit") == "kg"
+        size = None
+        if not weighted:
+            if item.get("volume"):
+                size = (float(item["volume"]) / 1000, "л")
+            elif item.get("weight"):
+                size = (float(item["weight"]) / 1000, "кг")
+            size = units.parse_size(item.get("title", "")) or size
+        result.append(offer(
+            chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
+            (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted,
+        ))
+    return result
+
+
+async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    body = {"method": "GetSimpleCatalogItems", "data": {
+        "merchantId": 2, "deliveryType": 2, "filialId": 3805, "From": 1, "To": limit, "slug": "all", "businessId": 1,
+        "customFilter": query, "RangeFilters": {}, "MultiFilters": {}, "UniversalFilters": [], "CategoryFilter": [], "Promos": []}}
+    async with session.post(FORA, data=json.dumps(body), headers={"Content-Type": "application/json"}) as response:
+        data = await response.json(content_type=None)
+    result = []
+    for item in data.get("items", []):
+        pack = (item.get("unit") or "").strip()
+        weighted = bool(item.get("isWeightedProduct")) or pack.lower() in ("кг", "1кг", "1 кг")
+        image = item.get("mainImage") or ""
+        result.append(offer(
+            "fora", item.get("name", ""), float(item.get("price") or 0), item.get("oldPrice"),
+            (item.get("quantity") or 0) > 0, f"https://fora.ua/product/{item.get('slug', '')}",
+            image if image.startswith("http") else (f"https://content.fora.ua/sku/ecommerce/{image}" if image else ""),
+            units.parse_size(item.get("name", "")) or units.parse_size(pack), item.get("priceStopAfter") or "",
+            per_kg=weighted,
+        ))
+    return result
+
+
+async def varus(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    words = [w for w in re.split(r"\s+", query.strip()) if w]
+    request = {"_availableFilters": [], "_appliedSort": [], "_searchText": "",
+               "_appliedFilters": [{"attribute": "name", "value": {"like": word}, "scope": "default"} for word in words[:3]]}
+    params = {
+        "_source_include": "name,url_key,image,volume,weight,productquantityunit,sqpp_data_region_default",
+        "from": 0, "size": limit, "request": json.dumps(request, ensure_ascii=False),
+        "request_format": "search-query", "response_format": "compact", "shop_id": 3,
+    }
+    async with session.get(VARUS, params=params) as response:
+        data = await response.json(content_type=None)
+    result = []
+    for item in data.get("hits", []):
+        shop = item.get("sqpp_data_region_default") or {}
+        regular = float(shop.get("price") or 0)
+        special = float(shop.get("special_price") or 0)
+        if not regular:
+            continue
+        price = special if 0 < special < regular else regular
+        size = None
+        volume = float(item.get("volume") or 0)
+        weight = float(item.get("weight") or 0)
+        if volume:
+            size = (volume / 1000, "л")
+        elif weight:
+            size = (weight / 1000, "кг")
+        weighted = (item.get("productquantityunit") or "").lower() in ("кг", "kg")
+        image = item.get("image") or ""
+        result.append(offer(
+            "varus", item.get("name", ""), price, regular if price < regular else None, bool(shop.get("in_stock")),
+            f"https://varus.ua/{item.get('url_key', '')}",
+            f"https://varus.ua/img/product/200/200{image}" if image.startswith("/") else "",
+            units.parse_size(item.get("name", "")) or size, shop.get("special_price_to_date") or "", per_kg=weighted,
+        ))
+    return result
+
+
+ATB_ITEM = re.compile(r'<article[^>]*catalog-item.*?</article>', re.S)
+
+
+async def atb(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
+    async with session.get(f"{ATB}/sch", params={"query": query}) as response:
+        text = await response.text()
+    result = []
+    for block in ATB_ITEM.findall(text)[:limit]:
+        title = re.search(r'catalog-item__title[^>]*>\s*<a href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        price = re.search(r'<data value="([0-9.]+)" class="product-price__top"', block)
+        if not title or not price:
+            continue
+        old = re.search(r'<data value="([0-9.]+)" class="product-price__bottom"', block)
+        card = re.search(r'<data value="([0-9.]+)" class="atbcard-sale__price-top"', block)
+        until = re.search(r"до\s*(\d{2}\.\d{2})", block)
+        image = re.search(r'<img src="([^"]+)"', block)
+        weighted = "/кг" in re.sub(r"<[^>]+>", "", block)
+        result.append(offer(
+            "atb", re.sub(r"<[^>]+>", "", title.group(2)), float(price.group(1)), float(old.group(1)) if old else None,
+            "немає в наявності" not in block.lower(), ATB + title.group(1), image.group(1) if image else "",
+            until=until.group(1) if until else "", per_kg=weighted, card_price=float(card.group(1)) if card else None,
+        ))
+    return result
+
+
+async def search(query: str, limit: int = 40) -> tuple[list[dict], dict[str, str]]:
+    async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
+        jobs = {"silpo": silpo(session, query, limit), "fora": fora(session, query, limit),
+                "varus": varus(session, query, limit), "atb": atb(session, query, limit)}
+        jobs.update({chain: zakaz(session, chain, store, query, limit) for chain, (_, store) in ZAKAZ_STORES.items()})
+        results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+    offers, errors = [], {}
+    for chain, result in zip(jobs, results):
+        if isinstance(result, Exception):
+            log.warning("Source failed", extra={"chain": chain, "error": repr(result)[:200]})
+            errors[chain] = repr(result)[:120]
+        else:
+            offers += result
+    return offers, errors
