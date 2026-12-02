@@ -47,7 +47,7 @@ def offer(chain: str, title: str, price: float, old_price: float | None, in_stoc
     per_unit = units.unit_price(price, size)
     category, sub = categories.classify(title, store_category)
     return {
-        "category": category, "sub": sub,
+        "category": category, "sub": sub, "part": categories.part(title, category),
         "chain": chain, "chain_name": CHAINS.get(chain, chain), "title": title, "price": round(price, 2),
         "old_price": round(old, 2) if old else None,
         "discount": round((1 - price / old) * 100) if old else 0,

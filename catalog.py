@@ -418,6 +418,7 @@ def find(query: str, chains: tuple[str, ...] | None = None, limit: int = 300) ->
         item["weighted"] = bool(row["weighted"])
         item["chain_name"] = sources.CHAINS.get(row["chain"], row["chain"])
         item["category"], item["sub"] = categories.classify(item["title"])
+        item["part"] = categories.part(item["title"], item["category"])
         if smart.relevant(query, item["title"]):
             result.append(item)
         if len(result) >= limit:

@@ -90,7 +90,7 @@ const COLORS = { silpo: "#ff6b00", atb: "#d6232b", fora: "#e4002b", varus: "#008
   auchan: "#e2001a", megamarket: "#b5121b", ultramarket: "#6a1b9a", cosmos: "#0072bc", ekomarket: "#2e7d32", rozetka: "#00a046", zaraz: "#ff8f00", epicentr: "#00a650", avrora: "#e30613", velmart: "#e2001a" };
 const SORTS = [["relevance", "Релевантні"], ["price", "Дешевші"], ["price_desc", "Дорожчі"], ["unit", "За кг / л / шт"],
                ["discount", "Більша знижка"]];
-const DEFAULTS = () => ({ sort: "relevance", stock: true, sale: false, chains: new Set(), size: "", cat: "", sub: "" });
+const DEFAULTS = () => ({ sort: "relevance", stock: true, sale: false, chains: new Set(), size: "", cat: "", sub: "", part: "" });
 const state = { data: null, ...DEFAULTS() };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -147,7 +147,7 @@ async function ask(q, again = false) {
   $("q").blur();
   remember(q);
   drawRecent();
-  state.chains = new Set(); state.size = ""; state.cat = ""; state.sub = "";
+  state.chains = new Set(); state.size = ""; state.cat = ""; state.sub = ""; state.part = "";
   $("list").innerHTML = '<div class="spin"></div>';
   $("meta").textContent = ""; $("err").textContent = "";
   try {
@@ -169,7 +169,7 @@ function basic(i) {
 function filtered() {
   const d = state.data;
   const items = d.items.filter(i => basic(i) && (!state.chains.size || state.chains.has(i.chain))
-    && (!state.size || i.size_label === state.size) && (!state.cat || i.category === state.cat) && (!state.sub || i.sub === state.sub));
+    && (!state.size || i.size_label === state.size) && (!state.cat || i.category === state.cat) && (!state.sub || i.sub === state.sub) && (!state.part || i.part === state.part));
   const tier = i => (i.match || 0) >= 30 ? 1 : 0;
   const sorters = {
     relevance: (a, b) => (b.match || 0) - (a.match || 0) || (b.in_stock === true) - (a.in_stock === true)
@@ -190,23 +190,26 @@ function render() {
   const d = state.data;
   if (!d) return;
   const base = d.items.filter(basic);
-  const byChain = {}, bySize = {}, byCat = {}, bySub = {};
+  const byChain = {}, bySize = {}, byCat = {}, bySub = {}, byPart = {};
   base.forEach(i => {
     byChain[i.chain] = (byChain[i.chain] || 0) + 1;
     if (i.size_label) bySize[i.size_label] = (bySize[i.size_label] || 0) + 1;
     byCat[i.category || "Інше"] = (byCat[i.category || "Інше"] || 0) + 1;
     if (state.cat && i.category === state.cat && i.sub) bySub[i.sub] = (bySub[i.sub] || 0) + 1;
+    if (state.cat && i.category === state.cat && (!state.sub || i.sub === state.sub) && i.part) byPart[i.part] = (byPart[i.part] || 0) + 1;
   });
   const sizes = Object.entries(bySize).sort((a, b) => b[1] - a[1]).slice(0, 12);
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
   const subs = Object.entries(bySub).sort((a, b) => b[1] - a[1]);
-  hold.cats = cats.map(c => c[0]); hold.subs = subs.map(s => s[0]); hold.sizes = sizes.map(s => s[0]);
+  const parts = Object.entries(byPart).sort((a, b) => b[1] - a[1]);
+  hold.cats = cats.map(c => c[0]); hold.subs = subs.map(s => s[0]); hold.parts = parts.map(p => p[0]); hold.sizes = sizes.map(s => s[0]);
   $("filters").innerHTML =
     `<div class="chips">${SORTS.map(([k, t]) => chip(t, state.sort === k, `setSort('${k}')`)).join("")}
       ${changed() ? chip("✕ Скинути", false, "resetFilters()") : ""}
       ${chip("✓ В наявності", state.stock, "toggle('stock')")}${chip("% Лише акції", state.sale, "toggle('sale')")}</div>` +
     (cats.length > 1 || state.cat ? `<div class="chips">${chip("Усі категорії", !state.cat, "pickCat(-1)")}${cats.map(([c, n], k) => chip(esc(c), state.cat === c, `pickCat(${k})`, n)).join("")}</div>` : "") +
     (subs.length ? `<div class="chips">${chip("Усі види", !state.sub, "pickSub(-1)")}${subs.map(([s, n], k) => chip(esc(s), state.sub === s, `pickSub(${k})`, n)).join("")}</div>` : "") +
+    (parts.length ? `<div class="chips">${chip("Усі частини", !state.part, "pickPart(-1)")}${parts.map(([p, n], k) => chip(esc(p), state.part === p, `pickPart(${k})`, n)).join("")}</div>` : "") +
     `<div class="chips">${Object.entries(byChain).sort((a, b) => b[1] - a[1]).map(([c, n]) => chip(esc(d.chains[c] || c), state.chains.has(c), `pickChain('${c}')`, n)).join("")}</div>` +
     (sizes.length > 1 ? `<div class="chips">${chip("Будь-який об'єм", !state.size, "pickSize(-1)")}${sizes.map(([s, n], k) => chip(esc(s), state.size === s, `pickSize(${k})`, n)).join("")}</div>` : "");
   const items = filtered();
@@ -241,13 +244,14 @@ function card(i, first) {
 }
 
 function setSort(k) { state.sort = k; render(); }
-const hold = { cats: [], subs: [], sizes: [] };
+const hold = { cats: [], subs: [], parts: [], sizes: [] };
 function changed() {
   const d = DEFAULTS();
-  return state.sort !== d.sort || state.stock !== d.stock || state.sale !== d.sale || state.chains.size || state.size || state.cat || state.sub;
+  return state.sort !== d.sort || state.stock !== d.stock || state.sale !== d.sale || state.chains.size || state.size || state.cat || state.sub || state.part;
 }
-function pickCat(k) { state.cat = k < 0 ? "" : hold.cats[k]; state.sub = ""; render(); }
-function pickSub(k) { state.sub = k < 0 ? "" : hold.subs[k]; render(); }
+function pickCat(k) { state.cat = k < 0 ? "" : hold.cats[k]; state.sub = ""; state.part = ""; render(); }
+function pickSub(k) { state.sub = k < 0 ? "" : hold.subs[k]; state.part = ""; render(); }
+function pickPart(k) { state.part = k < 0 ? "" : hold.parts[k]; render(); }
 function resetFilters() { Object.assign(state, DEFAULTS()); render(); }
 function toggle(k) { state[k] = !state[k]; render(); }
 function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
