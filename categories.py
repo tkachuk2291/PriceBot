@@ -56,7 +56,7 @@ RULES: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = [
     ("🥚 Яйця", ("яйц", "яйця", "яєчн"), []),
     ("🍖 М'ясо", ("м'яс", "свинин", "яловичин", "телятин", "баранин", "курк", "курин", "куряч", "філе", "стегн", "гомілк",
                  "крил", "індич", "качк", "кролик", "фарш", "ребр", "ошийок", "биток", "шашлик", "печінк", "серц", "курч",
-                 "тушк", "бройлер", "окороч", "ялович"), [
+                 "тушк", "бройлер", "окороч", "ялович", "свин", "шия", "шиї", "рульк", "голяшк"), [
         ("Свинина", ("свин", "ошийок", "биток")),
         ("Яловичина і телятина", ("ялович", "телят")),
         ("Курка", ("курк", "курин", "куряч", "курч", "бройлер")),
@@ -135,6 +135,40 @@ RULES: list[tuple[str, tuple[str, ...], list[tuple[str, tuple[str, ...]]]]] = [
 CANNED = re.compile(r"тушонк|тушкован|консерв|powerbank|(?<![a-zа-яіїєґ])[жз]/б(?![a-zа-яіїєґ])")
 
 
+STORE_MAP = {
+    "pork": "🍖 М'ясо", "beef": "🍖 М'ясо", "veal": "🍖 М'ясо", "chicken": "🍖 М'ясо", "poultry": "🍖 М'ясо",
+    "turkey": "🍖 М'ясо", "meat": "🍖 М'ясо", "lamb": "🍖 М'ясо", "rabbit": "🍖 М'ясо", "duck": "🍖 М'ясо",
+    "sausage": "🌭 Ковбаси і сосиски", "delicatessen": "🌭 Ковбаси і сосиски", "pate": "🌭 Ковбаси і сосиски",
+    "canned": "🥫 Соуси і консерви", "sauce": "🥫 Соуси і консерви", "cannes": "🐾 Для тварин", "dog": "🐾 Для тварин",
+    "cat": "🐾 Для тварин", "pet": "🐾 Для тварин", "fish": "🐟 Риба і морепродукти", "seafood": "🐟 Риба і морепродукти",
+    "cheese": "🥛 Молочне", "dairy": "🥛 Молочне", "milk": "🥛 Молочне", "yogurt": "🥛 Молочне", "egg": "🥚 Яйця",
+    "bread": "🍞 Хліб і випічка", "bakery": "🍞 Хліб і випічка", "pastry": "🍞 Хліб і випічка",
+    "dumplings": "❄️ Заморожене", "frozen": "❄️ Заморожене", "ice": "🍫 Солодощі", "sweet": "🍫 Солодощі",
+    "chocolate": "🍫 Солодощі", "candy": "🍫 Солодощі", "cookie": "🍫 Солодощі", "snack": "🍿 Снеки", "chips": "🍿 Снеки",
+    "nuts": "🍿 Снеки", "coffee": "☕ Кава і чай", "tea": "☕ Кава і чай", "beer": "🍺 Пиво", "wine": "🍷 Вино",
+    "water": "🥤 Напої", "juice": "🥤 Напої", "drink": "🥤 Напої", "soda": "🥤 Напої", "vodka": "🥃 Міцний алкоголь",
+    "whisk": "🥃 Міцний алкоголь", "cognac": "🥃 Міцний алкоголь", "vegetable": "🥦 Овочі", "fruit": "🍎 Фрукти і ягоди",
+    "berr": "🍎 Фрукти і ягоди", "grocery": "🌾 Бакалія", "cereal": "🌾 Бакалія", "pasta": "🌾 Бакалія",
+    "porridge": "🌾 Бакалія", "flour": "🌾 Бакалія", "oil": "🌾 Бакалія", "spice": "🌾 Бакалія", "dishes": "🍲 Готова їжа",
+    "ready": "🍲 Готова їжа", "salad": "🍲 Готова їжа", "set menu": "🍲 Готова їжа", "marinade": "🍖 М'ясо",
+    "barbecue": "🍖 М'ясо", "smoked": "🌭 Ковбаси і сосиски", "dried sausage": "🌭 Ковбаси і сосиски",
+    "baby": "👶 Дитяче", "diaper": "👶 Дитяче", "household": "🧽 Побутова хімія", "cleaning": "🧽 Побутова хімія",
+    "laundry": "🧽 Побутова хімія", "hygiene": "🧴 Гігієна і краса", "cosmetic": "🧴 Гігієна і краса",
+}
+
+
+def store_name(store_category: str) -> str:
+    name = (store_category or "").strip().lower()
+    if not name:
+        return "Інше"
+    for key in sorted(STORE_MAP, key=len, reverse=True):
+        if key in name:
+            return STORE_MAP[key]
+    if re.search(r"[a-z]", name):
+        return "Інше"
+    return store_category.strip()[:40]
+
+
 def find(stem: str, text: str, words: list[str]) -> int:
     if " " in stem or not stem[0].isalpha():
         match = re.search(r"(?<![a-zа-яіїєґ'])" + re.escape(stem), text)
@@ -163,7 +197,7 @@ def classify(title: str, store_category: str = "") -> tuple[str, str]:
             if pos < best_pos:
                 best, best_pos = rule, pos
     if best is None or (best_pos > 1 and store_category):
-        return (store_category.strip()[:40] if store_category else "Інше"), ""
+        return store_name(store_category), ""
     if best_pos > 1:
         return "Інше", ""
     name, _, subs = best
@@ -186,7 +220,8 @@ PARTS: dict[str, list[tuple[str, tuple[str, ...]]]] = {
         ("Ніжки", ("ніжк", "лапк")),
         ("Тушка", ("тушк", "ціла", "цілий")),
         ("Четвертина", ("четвертин", "чверт")),
-        ("Шиї", ("шиї", "шия", "шийк")),
+        ("Шия", ("шиї", "шия", "шийк")),
+        ("Рулька і голяшка", ("рульк", "голяшк")),
         ("Суповий набір", ("набір", "бульйонн", "суповий")),
         ("Готова (гриль, копчена)", ("гриль", "копчен", "теріякі", "томлен", "запечен")),
         ("Ошийок", ("ошийок", "ошийк")),

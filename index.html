@@ -88,6 +88,7 @@ const tg = window.Telegram?.WebApp;
 if (tg) { tg.ready(); tg.expand(); document.documentElement.dataset.tg = "1"; }
 const COLORS = { silpo: "#ff6b00", atb: "#d6232b", fora: "#e4002b", varus: "#00843d", novus: "#7ab929", metro: "#003d7c",
   auchan: "#e2001a", megamarket: "#b5121b", ultramarket: "#6a1b9a", cosmos: "#0072bc", ekomarket: "#2e7d32", rozetka: "#00a046", zaraz: "#ff8f00", epicentr: "#00a650", avrora: "#e30613", velmart: "#e2001a" };
+const FRESH = ["🍖 М'ясо", "🐟 Риба і морепродукти", "🥦 Овочі", "🍎 Фрукти і ягоди"];
 const SORTS = [["relevance", "Релевантні"], ["price", "Дешевші"], ["price_desc", "Дорожчі"], ["unit", "За кг / л / шт"],
                ["discount", "Більша знижка"]];
 const DEFAULTS = () => ({ sort: "relevance", stock: true, sale: false, chains: new Set(), size: "", cat: "", sub: "", part: "" });
@@ -222,9 +223,13 @@ function render() {
     `«${esc(d.query)}»: ${items.length} з ${d.count} · ${Object.keys(byChain).length} мереж · ${d.seconds ?? 0} с`;
   if (!items.length) { $("list").innerHTML = '<div class="empty">Нічого не знайшлося з такими фільтрами</div>'; return; }
   let html = "", tier = null;
+  const grouped = state.sort === "relevance" && d.query_category;
+  const GROUPS = d.query_category && FRESH.includes(d.query_category)
+    ? ["⚖️ На вагу", "📦 Фасоване", "🥫 Консерви", "Схожі товари", "🐾 Для тварин"]
+    : ["", "", "🥫 Консерви", "Схожі товари", "🐾 Для тварин"];
   items.slice(0, 200).forEach((i, n) => {
-    const level = (i.match || 0) >= 30 ? "exact" : "near";
-    if (level !== tier && n > 0 && level === "near") html += '<div class="label">Схожі товари</div>';
+    const level = grouped ? GROUPS[i.rank ?? 3] : ((i.match || 0) >= 30 ? "" : "Схожі товари");
+    if (level !== tier && level) html += `<div class="label">${level}</div>`;
     tier = level;
     html += card(i, n === 0);
   });
