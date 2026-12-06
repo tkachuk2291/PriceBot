@@ -46,6 +46,12 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
 .sub { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--muted); align-items: center; }
 .badge { border-radius: 6px; padding: 1px 6px; font-weight: 600; font-size: 11px; color: #fff; }
 .stock { font-weight: 600; }
+.place { padding: 6px 2px 0; font-size: 13px; color: var(--muted); }
+.place b { color: var(--text); font-weight: 600; }
+.place a, .sheet a { color: var(--tg-theme-link-color, #2f7cf6); text-decoration: none; cursor: pointer; }
+.pick { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); padding: 11px 2px; font-size: 15px; }
+.pick small { color: var(--muted); }
+.sheet input { width: 100%; box-sizing: border-box; border: 0; border-radius: 10px; padding: 10px 12px; margin: 8px 0; font-size: 15px; background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .stores-btn { border: 0; border-radius: 999px; padding: 2px 8px; font-size: 12px; background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: none; align-items: flex-end; z-index: 50; }
 .sheet.open { display: flex; }
@@ -83,6 +89,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
     <input id="q" type="search" placeholder="Назва товару: молоко 2,5, кава Jacobs…" autocomplete="off" enterkeyhint="search">
     <button>Знайти</button>
   </form>
+  <div class="place" id="place"></div>
   <div class="chips" id="suggest"></div>
   <div class="chips" id="recent"></div>
   <div id="filters"></div>
@@ -272,7 +279,27 @@ function resetFilters() { Object.assign(state, DEFAULTS()); render(); }
 function toggle(k) { state[k] = !state[k]; render(); }
 function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
 function pickSize(k) { state.size = k < 0 ? "" : hold.sizes[k]; render(); }
-function askGeo() {
+let PLACES = null, lastItem = null;
+const manualPlace = () => JSON.parse(localStorage.getItem("place") || "null");
+
+async function loadPlaces() {
+  if (!PLACES) {
+    const r = await fetch("api/places", { headers: authHeaders() });
+    PLACES = r.ok ? await r.json() : { cities: [], districts: {} };
+  }
+  return PLACES;
+}
+
+function nearest(list, g) {
+  let best = null, dist = 1e9;
+  for (const p of list || []) {
+    const d = (p.lat - g.lat) ** 2 + ((p.lon - g.lon) * Math.cos(g.lat * Math.PI / 180)) ** 2;
+    if (d < dist) { dist = d; best = p; }
+  }
+  return best;
+}
+
+function autoGeo() {
   const saved = JSON.parse(localStorage.getItem("geo") || "null");
   if (saved && Date.now() - saved.at < 3600e3) return Promise.resolve(saved);
   const keep = (lat, lon) => { const g = { lat, lon, at: Date.now() }; localStorage.setItem("geo", JSON.stringify(g)); return g; };
@@ -289,7 +316,75 @@ function askGeo() {
   });
 }
 
+function askGeo() {
+  const m = manualPlace();
+  return m ? Promise.resolve(m) : autoGeo();
+}
+
+async function showPlace() {
+  const m = manualPlace();
+  let label = "", how = "";
+  if (m) {
+    label = m.district ? `${m.city}, ${m.district} р-н` : m.city;
+    how = "вибрано вручну";
+  } else {
+    const g = await autoGeo();
+    if (g) {
+      const p = await loadPlaces().catch(() => null);
+      const city = p && nearest(p.cities, g);
+      const district = city && nearest(p.districts[city.name], g);
+      label = city ? (district ? `${city.name}, ${district.name} р-н` : city.name) : "моя геолокація";
+      how = "визначено автоматично";
+    } else {
+      label = "Київ";
+      how = "геолокацію не дано";
+    }
+  }
+  $("place").innerHTML = `📍 <b>${esc(label)}</b> · ${how} · <a onclick="openPlace()">змінити</a>`;
+}
+
+async function openPlace(fromStores) {
+  $("stores").classList.add("open");
+  $("storesBody").innerHTML = `<h3>Де шукати магазини</h3><div class="meta">Завантажую міста…</div>`;
+  const p = await loadPlaces();
+  const draw = filter => {
+    const f = (filter || "").toLowerCase();
+    const list = p.cities.filter(c => !f || c.name.toLowerCase().includes(f)).slice(0, 40);
+    $("cities").innerHTML = list.map(c => `<button class="pick" data-city="${esc(c.name)}" onclick="pickCity(this.dataset.city, ${!!fromStores})">${esc(c.name)} <small>· ${c.stores} магазинів</small></button>`).join("")
+      || '<div class="meta">Такого міста немає серед міст з магазинами</div>';
+  };
+  $("storesBody").innerHTML = `<h3>Де шукати магазини</h3>
+    <button class="pick" onclick="setPlace(null, ${!!fromStores})">📡 Визначити автоматично</button>
+    <input id="cityq" placeholder="Місто…" oninput="drawCities(this.value)">
+    <div id="cities"></div>`;
+  window.drawCities = draw;
+  draw("");
+}
+
+function pickCity(name, fromStores) {
+  const city = PLACES.cities.find(c => c.name === name);
+  const districts = PLACES.districts[name];
+  if (!districts) return setPlace({ city: name, lat: city.lat, lon: city.lon }, fromStores);
+  window.placeCity = city;
+  $("storesBody").innerHTML = `<h3>${esc(name)}: район</h3>
+    <button class="pick" onclick="setPlace({ city: placeCity.name, lat: placeCity.lat, lon: placeCity.lon }, ${fromStores})">Усе місто</button>` +
+    districts.map((d, n) => `<button class="pick" onclick="pickDistrict(${n}, ${fromStores})">${esc(d.name)}</button>`).join("");
+}
+
+function pickDistrict(n, fromStores) {
+  const d = PLACES.districts[placeCity.name][n];
+  setPlace({ city: placeCity.name, district: d.name, lat: d.lat, lon: d.lon }, fromStores);
+}
+
+function setPlace(place, fromStores) {
+  place ? localStorage.setItem("place", JSON.stringify(place)) : (localStorage.removeItem("place"), localStorage.removeItem("geo"));
+  showPlace();
+  if (fromStores && lastItem) openStores(lastItem);
+  else $("stores").classList.remove("open");
+}
+
 async function openStores(o) {
+  lastItem = o;
   const sheet = $("stores");
   sheet.classList.add("open");
   const head = sub => `<h3>${esc(o.title)}</h3><div class="meta">${sub}</div>`;
@@ -302,7 +397,9 @@ async function openStores(o) {
     const d = await r.json();
     const rows = d.stores || [];
     const yes = rows.filter(s => s.in_stock === true).length;
-    const where = d.city ? `📍 ${esc(d.city)}${d.geo ? "" : " (геолокацію не дано — показую Київ)"} · ` : "";
+    const m = manualPlace();
+    const spot = m ? (m.district ? `${m.city}, ${m.district} р-н` : m.city) : d.city;
+    const where = spot ? `📍 ${esc(spot)}${d.geo ? "" : " (геолокацію не дано — показую Київ)"} · <a onclick="openPlace(true)">змінити</a> · ` : "";
     $("storesBody").innerHTML = head(d.error ? esc(d.error) : `${where}є в ${yes} з ${rows.length} найближчих магазинів`) +
       rows.map(s => `<div class="row"><div>${esc(s.name)}<small>${esc([s.city, s.address].filter(Boolean).join(", "))}${s.km != null ? ` · ${s.km} км` : ""}${s.hours ? " · " + esc(s.hours) : ""}</small></div>
         <div class="r">${s.in_stock === true ? '<span class="stock yes">є</span>' : s.in_stock === false ? '<span class="stock no">немає</span>' : '<span class="stock">?</span>'}
@@ -351,7 +448,7 @@ async function askAccess() {
 drawRecent();
 checkGate();
 $("q").addEventListener("input", () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(hint, 250); });
-setTimeout(() => askGeo().catch(() => null), 1500);
+setTimeout(() => showPlace().catch(() => null), 1500);
 </script>
 <div class="sheet" id="stores" onclick="closeStores(event)"><div class="box" id="storesBody"></div></div>
 </body>

@@ -241,6 +241,15 @@ async def stock(request: web.Request) -> web.Response:
     return web.json_response(data, dumps=lambda d: json.dumps(d, ensure_ascii=False))
 
 
+PLACES: dict = {"at": 0.0, "data": None}
+
+
+async def place_list(request: web.Request) -> web.Response:
+    if not PLACES["data"] or time.time() - PLACES["at"] > 86400:
+        PLACES.update(at=time.time(), data=await sources.places())
+    return web.json_response(PLACES["data"], dumps=lambda d: json.dumps(d, ensure_ascii=False))
+
+
 async def ai_state(request: web.Request) -> web.Response:
     query = request.query.get("q", "").strip()[:80]
     fixed = llm.cached(query)
@@ -261,6 +270,7 @@ def build_app() -> web.Application:
         app.router.add_get(prefix + "/api/search", search)
         app.router.add_get(prefix + "/api/suggest", suggest)
         app.router.add_get(prefix + "/api/stock", stock)
+        app.router.add_get(prefix + "/api/places", place_list)
         app.router.add_get(prefix + "/api/ai", ai_state)
         app.router.add_get(prefix + "/api/access", access_state)
         app.router.add_post(prefix + "/api/access/request", access_request)

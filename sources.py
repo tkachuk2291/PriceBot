@@ -243,6 +243,49 @@ async def fora_store_stock(session: aiohttp.ClientSession, store: dict, pid: str
     return row
 
 
+DISTRICTS = {
+    "Київ": [("Голосіївський", 50.39, 30.50), ("Дарницький", 50.41, 30.64), ("Деснянський", 50.51, 30.61),
+             ("Дніпровський", 50.46, 30.61), ("Оболонський", 50.51, 30.50), ("Печерський", 50.43, 30.54),
+             ("Подільський", 50.47, 30.47), ("Святошинський", 50.46, 30.37), ("Солом'янський", 50.43, 30.44),
+             ("Шевченківський", 50.45, 30.49)],
+    "Львів": [("Галицький", 49.84, 24.03), ("Залізничний", 49.84, 23.98), ("Личаківський", 49.83, 24.07),
+              ("Сихівський", 49.80, 24.06), ("Франківський", 49.82, 24.00), ("Шевченківський", 49.87, 24.02)],
+    "Харків": [("Шевченківський", 50.02, 36.22), ("Київський", 50.01, 36.27), ("Салтівський", 50.03, 36.30),
+               ("Немишлянський", 49.99, 36.31), ("Холодногірський", 49.99, 36.19), ("Новобаварський", 49.96, 36.18),
+               ("Основ'янський", 49.96, 36.24), ("Слобідський", 49.97, 36.27), ("Індустріальний", 49.95, 36.34)],
+    "Одеса": [("Приморський", 46.46, 30.73), ("Київський", 46.40, 30.72), ("Малиновський", 46.44, 30.68),
+              ("Пересипський", 46.52, 30.72)],
+    "Дніпро": [("Центральний", 48.46, 35.04), ("Шевченківський", 48.47, 35.00), ("Соборний", 48.43, 35.03),
+               ("Індустріальний", 48.50, 35.10), ("Самарський", 48.47, 35.15), ("Амур-Нижньодніпровський", 48.51, 35.07),
+               ("Чечелівський", 48.45, 34.97), ("Новокодацький", 48.47, 34.90)],
+}
+
+
+async def places() -> dict:
+    async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
+        lists = await asyncio.gather(silpo_branches(session), fora_branches(session), zakaz_stores(session), return_exceptions=True)
+    stores = []
+    for found in lists:
+        if isinstance(found, dict):
+            stores += [s for chain in found.values() for s in chain]
+        elif isinstance(found, list):
+            stores += found
+    points: dict[str, list[tuple[float, float]]] = {}
+    for store in stores:
+        city = re.sub(r"\s+", " ", (store.get("city") or "").strip())
+        if city and store.get("lat") and store.get("lon"):
+            points.setdefault(city, []).append((float(store["lat"]), float(store["lon"])))
+    for city in list(points):
+        main = next((c for c in points if c != city and city.startswith(c + " ")), None)
+        if main:
+            points[main] += points.pop(city)
+    cities = [{"name": city, "lat": round(sum(p[0] for p in pts) / len(pts), 4), "lon": round(sum(p[1] for p in pts) / len(pts), 4),
+               "stores": len(pts)} for city, pts in points.items()]
+    cities.sort(key=lambda c: (-c["stores"], c["name"]))
+    return {"cities": cities, "districts": {city: [{"name": n, "lat": la, "lon": lo} for n, la, lo in rows]
+                                            for city, rows in DISTRICTS.items()}}
+
+
 async def store_stock(chain: str, pid: str, title: str = "", lat: float | None = None, lon: float | None = None) -> dict:
     if not re.fullmatch(r"[0-9A-Za-z-]{2,120}", pid or ""):
         return {"chain": chain, "stores": [], "error": "немає коду товару"}
