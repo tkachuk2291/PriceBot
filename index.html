@@ -46,6 +46,14 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 -ap
 .sub { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--muted); align-items: center; }
 .badge { border-radius: 6px; padding: 1px 6px; font-weight: 600; font-size: 11px; color: #fff; }
 .stock { font-weight: 600; }
+.stores-btn { border: 0; border-radius: 999px; padding: 2px 8px; font-size: 12px; background: var(--bg); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: none; align-items: flex-end; z-index: 50; }
+.sheet.open { display: flex; }
+.sheet .box { background: var(--card); color: var(--text); width: 100%; max-height: 80vh; overflow: auto; border-radius: 16px 16px 0 0; padding: 14px 16px 24px; }
+.sheet h3 { margin: 0 0 4px; font-size: 16px; }
+.sheet .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.sheet .row small { display: block; color: var(--muted); font-size: 12px; }
+.sheet .row .r { text-align: right; }
 .stock.yes { color: var(--ok); }
 .stock.no { color: var(--bad); }
 .price { text-align: right; white-space: nowrap; }
@@ -244,7 +252,7 @@ function card(i, first) {
     ${img}
     <div><div class="name">${esc(i.title)}</div>
       <div class="sub"><span class="badge" style="background:${COLORS[i.chain] || "#666"}">${esc(i.chain_name)}</span>
-        ${i.size_label ? `<span>${esc(i.size_label)}</span>` : ""}${stock}${i.until ? `<span>до ${esc(i.until)}</span>` : ""}</div></div>
+        ${i.size_label ? `<span>${esc(i.size_label)}</span>` : ""}${stock}${i.until ? `<span>до ${esc(i.until)}</span>` : ""}${i.ean ? `<button class="stores-btn" data-chain="${esc(i.chain)}" data-ean="${esc(i.ean)}" data-title="${esc(i.title)}" onclick="event.stopPropagation(); openStores(this.dataset)">🏬 по магазинах</button>` : ""}</div></div>
     <div class="price"><b>${money(i.price)} ₴</b>
       ${i.old_price ? `<s>${money(i.old_price)} ₴</s><span class="off">−${i.discount}%</span>` : ""}
       ${i.card_price ? `<span class="card">з карткою ${money(i.card_price)} ₴</span>` : ""}
@@ -264,6 +272,25 @@ function resetFilters() { Object.assign(state, DEFAULTS()); render(); }
 function toggle(k) { state[k] = !state[k]; render(); }
 function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
 function pickSize(k) { state.size = k < 0 ? "" : hold.sizes[k]; render(); }
+async function openStores(o) {
+  const sheet = $("stores");
+  sheet.classList.add("open");
+  $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">Перевіряю всі магазини мережі…</div>`;
+  try {
+    const r = await fetch("api/stock?chain=" + encodeURIComponent(o.chain) + "&ean=" + encodeURIComponent(o.ean), { headers: authHeaders() });
+    const d = await r.json();
+    const rows = d.stores || [];
+    const yes = rows.filter(s => s.in_stock === true).length;
+    $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">${d.error ? esc(d.error) : `Є в ${yes} з ${rows.length} магазинів`}</div>` +
+      rows.map(s => `<div class="row"><div>${esc(s.name)}<small>${esc([s.city, s.address].filter(Boolean).join(", "))}${s.hours ? " · " + esc(s.hours) : ""}</small></div>
+        <div class="r">${s.in_stock === true ? '<span class="stock yes">є</span>' : s.in_stock === false ? '<span class="stock no">немає</span>' : '<span class="stock">?</span>'}
+        ${s.price != null ? `<small>${money(s.price)} ₴${s.old_price ? ` <s>${money(s.old_price)} ₴</s>` : ""}</small>` : ""}</div></div>`).join("");
+  } catch (e) {
+    $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">Не вдалося перевірити магазини</div>`;
+  }
+}
+function closeStores(e) { if (e.target.id === "stores") $("stores").classList.remove("open"); }
+
 function openItem(url) { if (!url) return; tg?.openLink ? tg.openLink(url) : window.open(url, "_blank"); }
 
 const GATE = {
@@ -303,5 +330,6 @@ drawRecent();
 checkGate();
 $("q").addEventListener("input", () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(hint, 250); });
 </script>
+<div class="sheet" id="stores" onclick="closeStores(event)"><div class="box" id="storesBody"></div></div>
 </body>
 </html>

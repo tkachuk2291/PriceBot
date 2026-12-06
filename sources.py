@@ -92,9 +92,12 @@ def zakaz_item(chain: str, item: dict) -> dict:
         elif item.get("weight"):
             size = (float(item["weight"]) / 1000, "кг")
         size = units.parse_size(item.get("title", "")) or size
-    return offer(chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
-                 (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted,
-                 store_category=str(item.get("category_id") or "").rsplit("-", 1)[0].replace("-", " "))
+    found = offer(chain, item.get("title", ""), price, old, bool(item.get("in_stock")), item.get("web_url", ""),
+                  (item.get("img") or {}).get("s200x200", ""), size, discount.get("due_date") or "", per_kg=weighted,
+                  store_category=str(item.get("category_id") or "").rsplit("-", 1)[0].replace("-", " "))
+    if item.get("ean"):
+        found["ean"] = item["ean"]
+    return found
 
 
 ZAKAZ_LIMIT = asyncio.Semaphore(3)
@@ -117,6 +120,64 @@ async def zakaz(session: aiohttp.ClientSession, chain: str, store: str, query: s
                 raise ZakazBusy(f"zakaz.ua обмежив запити на {wait} с")
             data = await response.json(content_type=None)
     return [zakaz_item(chain, item) for item in data.get("results", [])]
+
+
+ZAKAZ_ALL_STORES: dict = {"at": 0.0, "stores": {}}
+
+
+async def zakaz_stores(session: aiohttp.ClientSession) -> dict[str, list[dict]]:
+    if time.time() - ZAKAZ_ALL_STORES["at"] < 86400 and ZAKAZ_ALL_STORES["stores"]:
+        return ZAKAZ_ALL_STORES["stores"]
+    async with session.get("https://stores-api.zakaz.ua/stores/", headers={"Accept-Language": "uk"}) as response:
+        data = await response.json(content_type=None)
+    stores: dict[str, list[dict]] = {}
+    for store in data if isinstance(data, list) else []:
+        if not store.get("is_active", True):
+            continue
+        address = store.get("address") or {}
+        street = " ".join(x for x in (address.get("street"), address.get("building")) if x)
+        stores.setdefault(store.get("retail_chain", ""), []).append({
+            "id": str(store.get("id")), "name": store.get("name", ""), "city": address.get("city") or store.get("city", ""),
+            "address": street, "hours": "–".join(filter(None, ((store.get("opening_hours") or {}).get(k) for k in ("from", "to"))))})
+    ZAKAZ_ALL_STORES.update(at=time.time(), stores=stores)
+    return stores
+
+
+async def zakaz_store_stock(session: aiohttp.ClientSession, store: dict, ean: str) -> dict:
+    row = {**store, "in_stock": None, "price": None, "old_price": None}
+    async with ZAKAZ_LIMIT:
+        async with session.get(f"https://stores-api.zakaz.ua/stores/{store['id']}/products/{ean}/") as response:
+            if response.status == 404:
+                row["in_stock"] = False
+                return row
+            if response.status == 429:
+                raise ZakazBusy("zakaz.ua обмежив запити")
+            data = await response.json(content_type=None)
+    product = data.get("product", data) if isinstance(data, dict) else {}
+    if product.get("price") is not None:
+        row["price"] = product["price"] / 100
+        discount = product.get("discount") or {}
+        if discount.get("status") and (discount.get("old_price") or 0) > product["price"]:
+            row["old_price"] = discount["old_price"] / 100
+    row["in_stock"] = bool(product.get("in_stock"))
+    return row
+
+
+async def store_stock(chain: str, ean: str) -> dict:
+    if chain not in ZAKAZ_STORES or not re.fullmatch(r"[0-9A-Za-z]{4,20}", ean or ""):
+        return {"chain": chain, "stores": [], "error": "для цієї мережі наявність по магазинах поки недоступна"}
+    async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
+        stores = (await zakaz_stores(session)).get(chain, [])
+        results = await asyncio.gather(*(zakaz_store_stock(session, store, ean) for store in stores), return_exceptions=True)
+    rows = []
+    for store, result in zip(stores, results):
+        if isinstance(result, Exception):
+            log.warning("Store stock failed", extra={"chain": chain, "store": store["id"], "error": repr(result)[:200]})
+            rows.append({**store, "in_stock": None, "price": None, "old_price": None})
+        else:
+            rows.append(result)
+    rows.sort(key=lambda r: (r["in_stock"] is not True, r["city"] != "Київ", r["city"], r["price"] or 1e9))
+    return {"chain": chain, "stores": rows}
 
 
 async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
