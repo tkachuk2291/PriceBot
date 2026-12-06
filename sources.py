@@ -2,6 +2,7 @@ import asyncio
 import html
 import json
 import logging
+import math
 import re
 import time
 from urllib.parse import quote
@@ -77,6 +78,8 @@ async def silpo(session: aiohttp.ClientSession, query: str, limit: int) -> list[
             f"https://images.silpo.ua/products/300x300/{item['icon']}" if item.get("icon") else "",
             units.parse_size(ratio) or units.parse_size(item.get("title", "")), per_kg=weighted,
         ))
+        if item.get("slug"):
+            result[-1]["pid"] = item["slug"]
     return result
 
 
@@ -136,9 +139,11 @@ async def zakaz_stores(session: aiohttp.ClientSession) -> dict[str, list[dict]]:
             continue
         address = store.get("address") or {}
         street = " ".join(x for x in (address.get("street"), address.get("building")) if x)
+        coords = address.get("coords") or {}
         stores.setdefault(store.get("retail_chain", ""), []).append({
             "id": str(store.get("id")), "name": store.get("name", ""), "city": address.get("city") or store.get("city", ""),
-            "address": street, "hours": "–".join(filter(None, ((store.get("opening_hours") or {}).get(k) for k in ("from", "to"))))})
+            "address": street, "hours": "–".join(filter(None, ((store.get("opening_hours") or {}).get(k) for k in ("from", "to")))),
+            "lat": coords.get("lat"), "lon": coords.get("lng")})
     ZAKAZ_ALL_STORES.update(at=time.time(), stores=stores)
     return stores
 
@@ -163,12 +168,98 @@ async def zakaz_store_stock(session: aiohttp.ClientSession, store: dict, ean: st
     return row
 
 
-async def store_stock(chain: str, ean: str) -> dict:
-    if chain not in ZAKAZ_STORES or not re.fullmatch(r"[0-9A-Za-z]{4,20}", ean or ""):
-        return {"chain": chain, "stores": [], "error": "для цієї мережі наявність по магазинах поки недоступна"}
+KYIV = (50.4501, 30.5234)
+NEAREST = 15
+BRANCHES: dict = {}
+STOCK_LIMIT = asyncio.Semaphore(6)
+
+
+def distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+
+async def cached_list(key: str, loader) -> list[dict]:
+    at, items = BRANCHES.get(key, (0.0, []))
+    if time.time() - at < 86400 and items:
+        return items
+    items = await loader()
+    BRANCHES[key] = (time.time(), items)
+    return items
+
+
+async def silpo_branches(session: aiohttp.ClientSession) -> list[dict]:
+    async def load() -> list[dict]:
+        async with session.get("https://sf-ecom-api.silpo.ua/v1/uk/branches", params={"limit": 1000}) as response:
+            data = await response.json(content_type=None)
+        return [{"id": b["branchId"], "name": "Сільпо", "city": b.get("cityFull") or "", "address": b.get("addressFull") or "",
+                 "hours": "", "lat": float(b["latitude"]), "lon": float(b["longitude"])}
+                for b in data.get("items", []) if b.get("latitude") and b.get("longitude")]
+    return await cached_list("silpo", load)
+
+
+async def fora_branches(session: aiohttp.ClientSession) -> list[dict]:
+    async def load() -> list[dict]:
+        body = {"query": "{ stores { filialId title city { title } location { lat lng } } }"}
+        async with session.post("https://api.fora.ua/graphql", json=body) as response:
+            data = await response.json(content_type=None)
+        return [{"id": str(s["filialId"]), "name": "Фора", "city": (s.get("city") or {}).get("title") or "",
+                 "address": s.get("title") or "", "hours": "", "lat": s["location"]["lat"], "lon": s["location"]["lng"]}
+                for s in (data.get("data") or {}).get("stores") or [] if s.get("filialId") and (s.get("location") or {}).get("lat")]
+    return await cached_list("fora", load)
+
+
+async def silpo_store_stock(session: aiohttp.ClientSession, store: dict, pid: str, title: str) -> dict:
+    row = {**store, "in_stock": None, "price": None, "old_price": None}
+    async with STOCK_LIMIT:
+        async with session.get(f"https://sf-ecom-api.silpo.ua/v1/uk/branches/{store['id']}/products/{pid}") as response:
+            if response.status == 404:
+                row["in_stock"] = False
+                return row
+            data = await response.json(content_type=None)
+    if data.get("price") is not None:
+        row["price"] = float(data["price"])
+        old = data.get("oldPrice")
+        row["old_price"] = float(old) if old and float(old) > row["price"] else None
+    row["in_stock"] = (data.get("stock") or 0) > 0
+    return row
+
+
+async def fora_store_stock(session: aiohttp.ClientSession, store: dict, pid: str, title: str) -> dict:
+    row = {**store, "in_stock": None, "price": None, "old_price": None}
+    body = {"method": "GetSimpleCatalogItems", "data": {
+        "merchantId": 2, "deliveryType": 2, "filialId": int(store["id"]), "From": 1, "To": 30, "slug": "all", "businessId": 1,
+        "customFilter": title, "RangeFilters": {}, "MultiFilters": {}, "UniversalFilters": [], "CategoryFilter": [], "Promos": []}}
+    async with STOCK_LIMIT:
+        async with session.post(FORA, data=json.dumps(body), headers={"Content-Type": "application/json"}) as response:
+            data = await response.json(content_type=None)
+    item = next((i for i in data.get("items") or [] if str(i.get("id")) == pid), None)
+    if item is None:
+        row["in_stock"] = False
+        return row
+    found = fora_offer(item)
+    row.update(price=found["price"], old_price=found.get("old_price"), in_stock=(item.get("quantity") or 0) > 0)
+    return row
+
+
+async def store_stock(chain: str, pid: str, title: str = "", lat: float | None = None, lon: float | None = None) -> dict:
+    if not re.fullmatch(r"[0-9A-Za-z-]{2,120}", pid or ""):
+        return {"chain": chain, "stores": [], "error": "немає коду товару"}
+    here = (lat, lon) if lat is not None and lon is not None else KYIV
     async with aiohttp.ClientSession(timeout=TIMEOUT, headers=UA) as session:
-        stores = (await zakaz_stores(session)).get(chain, [])
-        results = await asyncio.gather(*(zakaz_store_stock(session, store, ean) for store in stores), return_exceptions=True)
+        if chain in ZAKAZ_STORES:
+            stores, check = (await zakaz_stores(session)).get(chain, []), lambda s: zakaz_store_stock(session, s, pid)
+        elif chain == "silpo":
+            stores, check = await silpo_branches(session), lambda s: silpo_store_stock(session, s, pid, title)
+        elif chain == "fora":
+            stores, check = await fora_branches(session), lambda s: fora_store_stock(session, s, pid, title)
+        else:
+            return {"chain": chain, "stores": [], "error": "для цієї мережі наявність по магазинах поки недоступна"}
+        stores = [{**store, "km": round(distance_km(here, (store["lat"], store["lon"])), 1)
+                   if store.get("lat") and store.get("lon") else None} for store in stores]
+        stores = sorted(stores, key=lambda s: s["km"] if s["km"] is not None else 1e9)[:NEAREST]
+        results = await asyncio.gather(*(check(store) for store in stores), return_exceptions=True)
     rows = []
     for store, result in zip(stores, results):
         if isinstance(result, Exception):
@@ -176,8 +267,10 @@ async def store_stock(chain: str, ean: str) -> dict:
             rows.append({**store, "in_stock": None, "price": None, "old_price": None})
         else:
             rows.append(result)
-    rows.sort(key=lambda r: (r["in_stock"] is not True, r["city"] != "Київ", r["city"], r["price"] or 1e9))
-    return {"chain": chain, "stores": rows}
+    for row in rows:
+        row.pop("lat", None), row.pop("lon", None)
+    city = rows[0]["city"] if rows else ""
+    return {"chain": chain, "stores": rows, "city": city, "geo": lat is not None}
 
 
 async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[dict]:
@@ -190,6 +283,13 @@ async def fora(session: aiohttp.ClientSession, query: str, limit: int) -> list[d
 
 
 def fora_item(item: dict) -> dict:
+    found = fora_offer(item)
+    if item.get("id"):
+        found["pid"] = str(item["id"])
+    return found
+
+
+def fora_offer(item: dict) -> dict:
     pack = (item.get("unit") or "").strip()
     weighted = bool(item.get("isWeightedProduct")) or pack.lower() in ("кг", "1кг", "1 кг")
     image = item.get("mainImage") or ""

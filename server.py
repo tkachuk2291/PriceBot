@@ -220,17 +220,22 @@ async def search(request: web.Request) -> web.Response:
     return web.json_response(data, dumps=lambda d: json.dumps(d, ensure_ascii=False))
 
 
-STOCK_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+STOCK_CACHE: dict[tuple, tuple[float, dict]] = {}
 
 
 async def stock(request: web.Request) -> web.Response:
-    chain, ean = request.query.get("chain", ""), request.query.get("ean", "")
-    key = (chain, ean)
+    q = request.query
+    chain, pid, title = q.get("chain", ""), q.get("id", "") or q.get("ean", ""), q.get("title", "")[:120]
+    try:
+        lat, lon = round(float(q["lat"]), 2), round(float(q["lon"]), 2)
+    except (KeyError, ValueError):
+        lat = lon = None
+    key = (chain, pid, lat, lon)
     cached = STOCK_CACHE.get(key)
     if cached and time.time() - cached[0] < 600:
         data = cached[1]
     else:
-        data = await sources.store_stock(chain, ean)
+        data = await sources.store_stock(chain, pid, title, lat, lon)
         if data.get("stores"):
             STOCK_CACHE[key] = (time.time(), data)
     return web.json_response(data, dumps=lambda d: json.dumps(d, ensure_ascii=False))

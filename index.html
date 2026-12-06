@@ -252,7 +252,7 @@ function card(i, first) {
     ${img}
     <div><div class="name">${esc(i.title)}</div>
       <div class="sub"><span class="badge" style="background:${COLORS[i.chain] || "#666"}">${esc(i.chain_name)}</span>
-        ${i.size_label ? `<span>${esc(i.size_label)}</span>` : ""}${stock}${i.until ? `<span>до ${esc(i.until)}</span>` : ""}${i.ean ? `<button class="stores-btn" data-chain="${esc(i.chain)}" data-ean="${esc(i.ean)}" data-title="${esc(i.title)}" onclick="event.stopPropagation(); openStores(this.dataset)">🏬 по магазинах</button>` : ""}</div></div>
+        ${i.size_label ? `<span>${esc(i.size_label)}</span>` : ""}${stock}${i.until ? `<span>до ${esc(i.until)}</span>` : ""}${i.ean || i.pid ? `<button class="stores-btn" data-chain="${esc(i.chain)}" data-id="${esc(i.ean || i.pid)}" data-title="${esc(i.title)}" onclick="event.stopPropagation(); openStores(this.dataset)">🏬 по магазинах</button>` : ""}</div></div>
     <div class="price"><b>${money(i.price)} ₴</b>
       ${i.old_price ? `<s>${money(i.old_price)} ₴</s><span class="off">−${i.discount}%</span>` : ""}
       ${i.card_price ? `<span class="card">з карткою ${money(i.card_price)} ₴</span>` : ""}
@@ -272,21 +272,43 @@ function resetFilters() { Object.assign(state, DEFAULTS()); render(); }
 function toggle(k) { state[k] = !state[k]; render(); }
 function pickChain(c) { state.chains.has(c) ? state.chains.delete(c) : state.chains.add(c); render(); }
 function pickSize(k) { state.size = k < 0 ? "" : hold.sizes[k]; render(); }
+function askGeo() {
+  const saved = JSON.parse(localStorage.getItem("geo") || "null");
+  if (saved && Date.now() - saved.at < 3600e3) return Promise.resolve(saved);
+  const keep = (lat, lon) => { const g = { lat, lon, at: Date.now() }; localStorage.setItem("geo", JSON.stringify(g)); return g; };
+  return new Promise(done => {
+    const browser = () => navigator.geolocation
+      ? navigator.geolocation.getCurrentPosition(p => done(keep(p.coords.latitude, p.coords.longitude)), () => done(null), { timeout: 8000, maximumAge: 600000 })
+      : done(null);
+    const lm = tg?.LocationManager;
+    if (lm && tg.isVersionAtLeast?.("8.0")) {
+      lm.init(() => lm.isLocationAvailable
+        ? lm.getLocation(l => l ? done(keep(l.latitude, l.longitude)) : browser())
+        : browser());
+    } else browser();
+  });
+}
+
 async function openStores(o) {
   const sheet = $("stores");
   sheet.classList.add("open");
-  $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">Перевіряю всі магазини мережі…</div>`;
+  const head = sub => `<h3>${esc(o.title)}</h3><div class="meta">${sub}</div>`;
+  $("storesBody").innerHTML = head("Визначаю, де ти, і перевіряю найближчі магазини…");
   try {
-    const r = await fetch("api/stock?chain=" + encodeURIComponent(o.chain) + "&ean=" + encodeURIComponent(o.ean), { headers: authHeaders() });
+    const g = await askGeo();
+    const url = "api/stock?chain=" + encodeURIComponent(o.chain) + "&id=" + encodeURIComponent(o.id) + "&title=" + encodeURIComponent(o.title)
+      + (g ? `&lat=${g.lat}&lon=${g.lon}` : "");
+    const r = await fetch(url, { headers: authHeaders() });
     const d = await r.json();
     const rows = d.stores || [];
     const yes = rows.filter(s => s.in_stock === true).length;
-    $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">${d.error ? esc(d.error) : `Є в ${yes} з ${rows.length} магазинів`}</div>` +
-      rows.map(s => `<div class="row"><div>${esc(s.name)}<small>${esc([s.city, s.address].filter(Boolean).join(", "))}${s.hours ? " · " + esc(s.hours) : ""}</small></div>
+    const where = d.city ? `📍 ${esc(d.city)}${d.geo ? "" : " (геолокацію не дано — показую Київ)"} · ` : "";
+    $("storesBody").innerHTML = head(d.error ? esc(d.error) : `${where}є в ${yes} з ${rows.length} найближчих магазинів`) +
+      rows.map(s => `<div class="row"><div>${esc(s.name)}<small>${esc([s.city, s.address].filter(Boolean).join(", "))}${s.km != null ? ` · ${s.km} км` : ""}${s.hours ? " · " + esc(s.hours) : ""}</small></div>
         <div class="r">${s.in_stock === true ? '<span class="stock yes">є</span>' : s.in_stock === false ? '<span class="stock no">немає</span>' : '<span class="stock">?</span>'}
         ${s.price != null ? `<small>${money(s.price)} ₴${s.old_price ? ` <s>${money(s.old_price)} ₴</s>` : ""}</small>` : ""}</div></div>`).join("");
   } catch (e) {
-    $("storesBody").innerHTML = `<h3>${esc(o.title)}</h3><div class="meta">Не вдалося перевірити магазини</div>`;
+    $("storesBody").innerHTML = head("Не вдалося перевірити магазини");
   }
 }
 function closeStores(e) { if (e.target.id === "stores") $("stores").classList.remove("open"); }
@@ -329,6 +351,7 @@ async function askAccess() {
 drawRecent();
 checkGate();
 $("q").addEventListener("input", () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(hint, 250); });
+setTimeout(() => askGeo().catch(() => null), 1500);
 </script>
 <div class="sheet" id="stores" onclick="closeStores(event)"><div class="box" id="storesBody"></div></div>
 </body>
