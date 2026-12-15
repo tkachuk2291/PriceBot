@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import access
+import demo as demo_lib
 import catalog
 import categories
 import history
@@ -152,6 +153,8 @@ def telegram_user(init_data: str) -> int | None:
 def access_status(user_id: int) -> str:
     if access.allowed(user_id):
         return "allowed"
+    if access.in_demo(user_id):
+        return "demo"
     waiting = access.pending().get(user_id)
     if waiting:
         return "denied" if access.denied(user_id) and access.changed_after(waiting.get("at", 0)) else "pending"
@@ -166,7 +169,7 @@ async def guard(request: web.Request, handler):
     if user is None:
         return web.json_response({"error": "forbidden"}, status=403)
     request["tg_user"] = user
-    if "/api/access" not in request.path and not access.allowed(user["id"]):
+    if "/api/access" not in request.path and not access.can_use(user["id"]):
         return web.json_response({"error": "forbidden", "status": access_status(user["id"])}, status=403)
     return await handler(request)
 
@@ -206,8 +209,17 @@ async def search(request: web.Request) -> web.Response:
     query = request.query.get("q", "").strip()[:80]
     if len(query) < 2:
         return web.json_response({"query": query, "count": 0, "items": [], "errors": {}, "chains": sources.CHAINS})
-    data = await run_search(query)
     user = request.get("tg_user") or {}
+    if user and access.in_demo(user["id"]) and request.query.get("again") != "1":
+        quota = access.DEMO.check(user["id"])
+        name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x)
+        if not quota.ok:
+            if access.should_ask(user["id"]):
+                log.info("Demo quota is over", extra={"event": "access_request", "demo": True, "user_id": user["id"],
+                                                      "user_name": name, "username": user.get("username") or ""})
+            return web.json_response({"error": "demo_limit", "message": demo_lib.exhausted_text(quota)}, status=429)
+        log.info("Demo request", extra=demo_lib.log_fields(user["id"], name, user.get("username") or "", quota))
+    data = await run_search(query)
     if request.query.get("again") != "1":
         try:
             await asyncio.to_thread(history.record, user, query, data)

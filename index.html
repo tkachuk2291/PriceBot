@@ -169,6 +169,7 @@ async function ask(q, again = false) {
   try {
     const r = await fetch("api/search?q=" + encodeURIComponent(q) + (again ? "&again=1" : ""), { headers: authHeaders() });
     if (r.status === 403) { checkGate(); throw new Error("немає доступу"); }
+    if (r.status === 429) { const d = await r.json().catch(() => ({})); $("list").innerHTML = `<div class="empty" style="white-space:pre-line">${esc(d.message || "Демо-ліміт на сьогодні вичерпано")}</div>`; return; }
     if (!r.ok) throw new Error("сервер відповів " + r.status);
     state.data = await r.json();
     if (state.data.query_category && state.data.items.some(i => i.category === state.data.query_category)) state.cat = state.data.query_category;
@@ -422,7 +423,7 @@ const authHeaders = () => ({ "X-Init-Data": tg?.initData || "" });
 
 function showGate(status) {
   clearTimeout(gateTimer);
-  if (status === "allowed") { $("gate").hidden = true; return; }
+  if (status === "allowed" || status === "demo") { $("gate").hidden = true; return; }
   const [icon, title, text, action] = GATE[status] || GATE.none;
   $("gatebox").innerHTML = `<div class="icon">${icon}</div><h2>${title}</h2><p>${text}</p>` +
     (action ? `<button onclick="askAccess()">${action}</button>` : '<div class="spin"></div>');

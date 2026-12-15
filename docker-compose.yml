@@ -4,7 +4,7 @@ services:
     container_name: pricebot
     restart: unless-stopped
     volumes:
-      - /home/server/.local/share/adminbot/access:/access:ro
+      - ${ACCESS_DIR:-./access}:/access:ro
       - ./data:/app/data
       - ./claude-bridge:/bridge
     ports:
@@ -13,4 +13,4 @@ services:
       BOT_TOKEN: ${BOT_TOKEN:-}
       ALLOWED_IDS: ${ALLOWED_IDS:-}
       OPEN_ACCESS: ${OPEN_ACCESS:-}
-      WEBAPP_URL: ${WEBAPP_URL:-https://server.tail637fbe.ts.net:8443/price/}
+      WEBAPP_URL: ${WEBAPP_URL:-}
