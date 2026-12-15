@@ -2,6 +2,8 @@
 
 Price comparison for Ukrainian grocery chains, like Hotline but for food: one search shows the same product in Сільпо, АТБ, Фора, Varus, Novus, Metro, Ашан, Епіцентр, Rozetka, MAUDAU and more, sorted by price. The Telegram bot (@products_ukr_bot) only opens the Mini App; all the work happens there. No AI is needed for the search itself.
 
+**Try it:** [@products_ukr_bot](https://t.me/products_ukr_bot) — open the Mini App and search any product. Demo mode gives new users a few free searches a day.
+
 ## What it does
 
 - Searches all chains in parallel and shows price, old price and discount, availability, pack size and the price per kg / l / piece.
